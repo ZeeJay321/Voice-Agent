@@ -1,0 +1,139 @@
+"""Tool handlers, called the way Pipecat calls them, against a temporary database."""
+
+import asyncio
+from dataclasses import dataclass, field
+
+import pytest
+
+from app import db
+from app.tools import WRITE_TOOLS, CallSession, build_tools
+from tests.conftest import CALL_A, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE
+
+
+@dataclass
+class FakeParams:
+    """The parts of pipecat's FunctionCallParams the handlers use."""
+
+    function_name: str
+    arguments: dict
+    results: list = field(default_factory=list)
+
+    async def result_callback(self, result, **_):
+        self.results.append(result)
+
+
+@pytest.fixture
+def session():
+    return CallSession(call_id=CALL_A)
+
+
+@pytest.fixture
+def tools(service, session):
+    return {t.name: t for t in build_tools(service, session)}
+
+
+def call(tools, tool_name, /, **arguments) -> dict:
+    params = FakeParams(tool_name, arguments)
+    asyncio.run(tools[tool_name].handler(params))
+    assert len(params.results) == 1
+    return params.results[0]
+
+
+def test_every_tool_has_a_handler_and_valid_schema(tools):
+    expected = {"search_doctors", "check_availability", "get_clinic_info", "propose_booking",
+                "book_appointment", "get_appointment", "propose_reschedule",
+                "reschedule_appointment", "propose_cancellation", "cancel_appointment",
+                "transfer_to_staff"}
+    assert set(tools) == expected
+    for schema in tools.values():
+        assert schema.handler is not None
+        assert set(schema.required) <= set(schema.properties)
+
+
+def test_no_tool_takes_ids_or_confirmed_flag(tools):
+    for schema in tools.values():
+        for prop in schema.properties:
+            assert prop not in {"appointment_id", "patient_id", "confirmed", "call_id"}
+
+
+def test_write_tools_survive_interruptions(tools):
+    # @tool_options stores this on the handler; Pipecat reads it when registering the tool.
+    # Write tools must not be cancelled when the caller talks over the bot.
+    for name, schema in tools.items():
+        expected = name not in WRITE_TOOLS
+        assert getattr(schema.handler, "_pipecat_cancel_on_interruption", True) is expected, name
+
+
+def test_booking_flow_through_tools(tools):
+    found = call(tools, "search_doctors", specialty="Family Medicine")
+    doctor_id = found["doctors"][0]["doctor_id"]
+    slots = call(tools, "check_availability", doctor_id=doctor_id, date="2026-11-16", time="09:00")
+    assert slots["ok"] and slots["available"]
+    start = slots["slots"][0]["start"]
+
+    proposal = call(tools, "propose_booking", doctor_id=doctor_id, start=start,
+                    patient_name="Alex Fakename", phone="5550109999")
+    assert proposal["ok"] and "explicit yes" in proposal["next_step"]
+
+    booked = call(tools, "book_appointment", token=proposal["token"], doctor_id=doctor_id, start=start)
+    assert booked["ok"] and len(booked["confirmation_code"]) == 6
+
+
+def test_errors_are_short_results_not_exceptions(tools):
+    result = call(tools, "check_availability", doctor_id="dr-nobody", date="2026-11-16")
+    assert result == {"ok": False, "error": "unknown_doctor",
+                      "message": "I couldn't find that doctor. I can search by name or specialty."}
+    missing = call(tools, "propose_booking", doctor_id="dr-rivera")
+    assert missing["ok"] is False and missing["error"] == "invalid_input"
+
+
+def test_reschedule_and_cancel_blocked_before_verification(tools, session):
+    assert session.verified_appointment_id is None
+    assert call(tools, "propose_reschedule", new_start="2026-11-18T09:00")["error"] == "verification_failed"
+    assert call(tools, "propose_cancellation")["error"] == "verification_failed"
+    assert call(tools, "cancel_appointment", token="AAAAAA")["ok"] is False
+
+
+def test_verification_sets_session_and_hides_internal_id(tools, session):
+    result = call(tools, "get_appointment", confirmation_code=SEEDED_CODE,
+                  patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
+    assert result["ok"] and "appointment_id" not in result
+    assert isinstance(session.verified_appointment_id, int)
+
+
+def test_failed_verification_clears_session(tools, session):
+    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
+    failed = call(tools, "get_appointment", confirmation_code="AAAAAA", patient_name=SEEDED_NAME,
+                  phone=SEEDED_PHONE)
+    assert failed["error"] == "verification_failed"
+    assert session.verified_appointment_id is None
+
+
+def test_cancel_flow_uses_session_appointment(tools, service, db_path):
+    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
+    proposal = call(tools, "propose_cancellation")
+    assert proposal["ok"]
+    result = call(tools, "cancel_appointment", token=proposal["token"])
+    assert result["ok"] and result["cancelled"]
+    conn = db.connect(db_path)
+    status = conn.execute("SELECT status FROM appointments WHERE confirmation_code = ?",
+                          (SEEDED_CODE,)).fetchone()[0]
+    conn.close()
+    assert status == "cancelled"
+
+
+def test_transfer_never_claims_a_transfer(tools):
+    result = call(tools, "transfer_to_staff", reason="Billing question", name="Alex Fakename",
+                  phone="5550109999")
+    assert result == {"ok": True, "transferred": False, "callback_recorded": True}
+
+
+def test_unexpected_error_is_generic(tools, service, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("Alex Fakename 5550109999")  # must not reach the result
+    monkeypatch.setattr(service, "search_doctors", boom)
+    session = CallSession(call_id=CALL_A)
+    fresh = {t.name: t for t in build_tools(service, session)}
+    result = call(fresh, "search_doctors", name="Rivera")
+    assert result == {"ok": False, "error": "internal_error",
+                      "message": "Sorry, something went wrong on my side."}

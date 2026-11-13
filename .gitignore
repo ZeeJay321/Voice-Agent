@@ -13,3 +13,6 @@ __pycache__/
 *.db
 recordings/
 vendor/
+
+# SQLite data directory when running outside Docker (seed files in app/data/ stay committed)
+/data/

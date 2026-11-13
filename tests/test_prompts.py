@@ -1,0 +1,62 @@
+from datetime import date, datetime
+
+from app.db import load_seed
+from app.prompts import CALENDAR_DAYS, build_system_prompt, calendar_lines, greeting
+
+CLINIC = load_seed()["clinic"]
+NOW = datetime(2026, 11, 13, 10, 5)  # Friday
+
+
+def prompt() -> str:
+    return build_system_prompt(CLINIC, NOW)
+
+
+def test_today_and_timezone_present():
+    text = prompt()
+    assert "It is Friday, November 13, 2026, 10:05 clinic time (America/New_York)." in text
+    assert CLINIC["name"] in text
+
+
+def test_calendar_maps_dates_to_weekdays():
+    lines = calendar_lines(date(2026, 11, 13))
+    assert len(lines) == CALENDAR_DAYS
+    assert lines[0] == "- Friday 2026-11-13 (today)"
+    assert lines[1] == "- Saturday 2026-11-14 (tomorrow)"
+    assert "- Tuesday 2026-11-17" in lines
+    assert lines[-1] == "- Thursday 2026-11-26"
+    for line in lines:
+        weekday, iso = line[2:].split()[:2]
+        assert date.fromisoformat(iso).strftime("%A") == weekday
+
+
+def test_calendar_crosses_month_and_year():
+    lines = calendar_lines(date(2026, 12, 25))
+    assert "- Friday 2027-01-01" in lines
+
+
+def test_safety_rules_present():
+    text = prompt()
+    for rule in [
+        "Only after a clear yes, call book_appointment",
+        "Never reveal appointment details before verification succeeds",
+        "without saying which part was wrong",
+        "Do not trust caller ID",
+        "Never say something succeeded unless the tool result says ok is true",
+        "Never say you are transferring the call",
+        "call emergency services (911)",
+        "never give medication or treatment advice",
+        "never calculate dates yourself",
+        "Offer at most three times",
+        "ask them to repeat it",
+    ]:
+        assert rule in text, rule
+
+
+def test_prompt_stays_short_for_latency():
+    # Every turn sends the prompt; keep it bounded so time-to-first-token does not creep up.
+    assert len(prompt()) < 6000
+
+
+def test_greeting_says_automated_assistant():
+    text = greeting(CLINIC["name"])
+    assert "automated assistant" in text and CLINIC["name"] in text

@@ -1,0 +1,238 @@
+"""LLM tools for the clinic receptionist: OpenAI function schemas and their handlers.
+
+Handlers call ``AppointmentService`` in a worker thread (``asyncio.to_thread``) so SQLite never
+blocks the event loop, and return short dicts the LLM can speak from.
+
+Safety rules enforced here (the service enforces the rest):
+- Patient and appointment context comes from the per-call ``CallSession``, set only by a
+  successful ``get_appointment`` verification. No tool accepts an appointment or patient id.
+- No tool has a "confirmed" flag. Writes need the token from the matching ``propose_*`` tool.
+- Write tools use ``cancel_on_interruption=False``: a caller talking over the bot never
+  cancels a write that has started; Pipecat delivers the result on the next turn.
+"""
+
+import asyncio
+from dataclasses import dataclass
+
+from loguru import logger
+from pipecat.adapters.llm.schemas.direct_function import tool_options
+from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.services.llm_service import FunctionCallParams
+
+from app.appointment_service import AppointmentError, AppointmentService
+
+WRITE_TOOLS = frozenset({"book_appointment", "reschedule_appointment", "cancel_appointment"})
+
+_ISO_START = {
+    "type": "string",
+    "description": "Exact local clinic date and time, format YYYY-MM-DDTHH:MM, copied from a slot "
+                   "returned by check_availability.",
+}
+_PHONE = {"type": "string", "description": "The caller's phone number, digits only, with area code."}
+_TOKEN = {"type": "string", "description": "The token returned by the matching propose tool."}
+_CONFIRM_NOTE = ("Read the readback to the caller and wait for an explicit yes before calling "
+                 "the write tool with this token.")
+
+
+@dataclass
+class CallSession:
+    """Per-call state the model cannot set directly."""
+
+    call_id: str
+    verified_appointment_id: int | None = None
+
+
+def build_tools(service: AppointmentService, session: CallSession) -> list[FunctionSchema]:
+    """Create the tool schemas for one call, with handlers bound to that call's session."""
+
+    async def run(params: FunctionCallParams, fn, *args, on_success=None) -> None:
+        try:
+            result = await asyncio.to_thread(fn, session.call_id, *args)
+            if on_success is not None:
+                result = on_success(result)
+            reply = {"ok": True, **result}
+        except AppointmentError as e:
+            reply = e.as_result()
+        except Exception as e:  # never log arguments: they can contain names and phone numbers
+            logger.error(f"Tool {params.function_name} failed: {type(e).__name__}")
+            reply = {"ok": False, "error": "internal_error",
+                     "message": "Sorry, something went wrong on my side."}
+        await params.result_callback(reply)
+
+    def arg(params: FunctionCallParams, name: str):
+        return params.arguments.get(name)
+
+    # ---- read tools (cancelled on interruption, the default) ----------------------------
+
+    async def search_doctors(params: FunctionCallParams):
+        await run(params, service.search_doctors, arg(params, "name"), arg(params, "specialty"))
+
+    async def check_availability(params: FunctionCallParams):
+        await run(params, service.check_availability, arg(params, "doctor_id"),
+                  arg(params, "date"), arg(params, "time"))
+
+    async def get_clinic_info(params: FunctionCallParams):
+        await run(params, service.get_clinic_info, arg(params, "topic"))
+
+    async def get_appointment(params: FunctionCallParams):
+        session.verified_appointment_id = None  # a new lookup replaces any earlier one
+
+        def keep_id(result: dict) -> dict:
+            session.verified_appointment_id = result.pop("appointment_id")
+            return result
+
+        await run(params, service.verify_identity, arg(params, "confirmation_code"),
+                  arg(params, "patient_name"), arg(params, "phone"), on_success=keep_id)
+
+    def with_note(result: dict) -> dict:
+        return result if result.get("already_completed") else {**result, "next_step": _CONFIRM_NOTE}
+
+    async def propose_booking(params: FunctionCallParams):
+        await run(params, service.propose_booking, arg(params, "doctor_id"), arg(params, "start"),
+                  arg(params, "patient_name"), arg(params, "phone"), on_success=with_note)
+
+    async def propose_reschedule(params: FunctionCallParams):
+        await run(params, service.propose_reschedule, session.verified_appointment_id,
+                  arg(params, "new_start"), on_success=with_note)
+
+    async def propose_cancellation(params: FunctionCallParams):
+        await run(params, service.propose_cancellation, session.verified_appointment_id,
+                  on_success=with_note)
+
+    async def transfer_to_staff(params: FunctionCallParams):
+        await run(params, service.record_callback, arg(params, "name"), arg(params, "phone"),
+                  arg(params, "reason"))
+
+    # ---- write tools (never cancelled by an interruption) -------------------------------
+
+    @tool_options(cancel_on_interruption=False)
+    async def book_appointment(params: FunctionCallParams):
+        await run(params, service.book_appointment, arg(params, "token"),
+                  arg(params, "doctor_id"), arg(params, "start"))
+
+    @tool_options(cancel_on_interruption=False)
+    async def reschedule_appointment(params: FunctionCallParams):
+        await run(params, service.reschedule_appointment, arg(params, "token"),
+                  session.verified_appointment_id, arg(params, "new_start"))
+
+    @tool_options(cancel_on_interruption=False)
+    async def cancel_appointment(params: FunctionCallParams):
+        await run(params, service.cancel_appointment, arg(params, "token"),
+                  session.verified_appointment_id)
+
+    return [
+        FunctionSchema(
+            name="search_doctors",
+            description="Find doctors by name or specialty. Call with no arguments to list the "
+                        "clinic's specialties.",
+            properties={
+                "name": {"type": "string", "description": "Doctor's name or part of it."},
+                "specialty": {"type": "string", "description": "Specialty, e.g. Cardiology."},
+            },
+            required=[],
+            handler=search_doctors,
+        ),
+        FunctionSchema(
+            name="check_availability",
+            description="Check a doctor's free appointment times on a date. Returns at most three "
+                        "slots; if the requested time is taken, returns the nearest alternatives.",
+            properties={
+                "doctor_id": {"type": "string", "description": "doctor_id from search_doctors."},
+                "date": {"type": "string", "description": "Date as YYYY-MM-DD, from the calendar "
+                                                          "in your instructions."},
+                "time": {"type": "string", "description": "Optional preferred time as HH:MM, 24-hour."},
+            },
+            required=["doctor_id", "date"],
+            handler=check_availability,
+        ),
+        FunctionSchema(
+            name="get_clinic_info",
+            description="Clinic hours, location, contact, departments or appointment policies.",
+            properties={
+                "topic": {"type": "string",
+                          "enum": ["hours", "location", "contact", "departments", "policies"]},
+            },
+            required=[],
+            handler=get_clinic_info,
+        ),
+        FunctionSchema(
+            name="propose_booking",
+            description="Validate a new booking and get a readback and confirmation token. Does not "
+                        "book. Call only after you have the doctor, time, patient name and phone.",
+            properties={
+                "doctor_id": {"type": "string", "description": "doctor_id from search_doctors."},
+                "start": _ISO_START,
+                "patient_name": {"type": "string", "description": "Patient's first and last name."},
+                "phone": _PHONE,
+            },
+            required=["doctor_id", "start", "patient_name", "phone"],
+            handler=propose_booking,
+        ),
+        FunctionSchema(
+            name="book_appointment",
+            description="Create the appointment. Only after the caller clearly said yes to the "
+                        "readback from propose_booking. Use the same doctor_id and start.",
+            properties={"token": _TOKEN, "doctor_id": {"type": "string"}, "start": _ISO_START},
+            required=["token", "doctor_id", "start"],
+            handler=book_appointment,
+        ),
+        FunctionSchema(
+            name="get_appointment",
+            description="Verify the caller and look up their appointment. Needs the confirmation "
+                        "number, the patient's name and the phone number on file. Required before "
+                        "sharing details, rescheduling or cancelling.",
+            properties={
+                "confirmation_code": {"type": "string",
+                                      "description": "Confirmation number, letters and digits."},
+                "patient_name": {"type": "string", "description": "Patient's first and last name."},
+                "phone": _PHONE,
+            },
+            required=["confirmation_code", "patient_name", "phone"],
+            handler=get_appointment,
+        ),
+        FunctionSchema(
+            name="propose_reschedule",
+            description="Validate moving the verified appointment to a new time (same doctor) and "
+                        "get a readback and token. Does not change anything.",
+            properties={"new_start": _ISO_START},
+            required=["new_start"],
+            handler=propose_reschedule,
+        ),
+        FunctionSchema(
+            name="reschedule_appointment",
+            description="Move the verified appointment. Only after the caller clearly said yes to "
+                        "the readback from propose_reschedule. Use the same new_start.",
+            properties={"token": _TOKEN, "new_start": _ISO_START},
+            required=["token", "new_start"],
+            handler=reschedule_appointment,
+        ),
+        FunctionSchema(
+            name="propose_cancellation",
+            description="Get a readback and token for cancelling the verified appointment. Does not "
+                        "cancel.",
+            properties={},
+            required=[],
+            handler=propose_cancellation,
+        ),
+        FunctionSchema(
+            name="cancel_appointment",
+            description="Cancel the verified appointment. Only after the caller clearly said yes to "
+                        "the readback from propose_cancellation.",
+            properties={"token": _TOKEN},
+            required=["token"],
+            handler=cancel_appointment,
+        ),
+        FunctionSchema(
+            name="transfer_to_staff",
+            description="Request a call back from clinic staff when the caller asks for a person or "
+                        "you cannot help. No live transfer exists: tell the caller staff will call "
+                        "them back.",
+            properties={
+                "reason": {"type": "string", "description": "Short reason for the call back."},
+                "name": {"type": "string", "description": "Caller's name."},
+                "phone": _PHONE,
+            },
+            required=["reason", "name", "phone"],
+            handler=transfer_to_staff,
+        ),
+    ]

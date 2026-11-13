@@ -104,3 +104,42 @@ Selected with `TTS_PROVIDER=kokoro`; the factory is `app/tts.py:create_tts_servi
   - Real-time factor: 0.53–0.67, so it keeps up.
   - Time to first audio: 1.1 s for a 29-character sentence and 3.7 s for a 98-character one, well above the 150–300 ms phone budget.
   - The int8 model was slower on this CPU (real-time factor 0.76–0.91).
+
+## Function calling (appointment tools)
+
+Used by `app/tools.py` and `app/bot.py`. Verified against `vendor/pipecat` v1.15.0.
+
+- **Schema:** `from pipecat.adapters.llm.schemas.function_schema import FunctionSchema`.
+  The old path `pipecat.adapters.schemas.function_schema` is a deprecated alias (since 1.14.0).
+  ```python
+  FunctionSchema(name="check_availability", description="...",
+                 properties={"doctor_id": {"type": "string"}, ...}, required=["doctor_id", "date"],
+                 handler=check_availability)
+  ```
+  When `handler=` is set, listing the schema in `LLMContext(tools=[...])` registers the handler automatically.
+  `llm.register_function(name, handler, cancel_on_interruption=..., timeout_secs=...)` remains available.
+- **Handler:** `async def handler(params: FunctionCallParams)` (`from pipecat.services.llm_service import FunctionCallParams`).
+  It reads `params.arguments` (a dict) and replies with `await params.result_callback(result_dict)`. `params.function_name` is also available.
+- **Per-tool options:** `from pipecat.adapters.llm.schemas.direct_function import tool_options`.
+  Use it as `@tool_options(cancel_on_interruption=False, timeout_secs=None)`.
+  The precedence is: explicit `register_function` argument, then the decorator, then the default (`cancel_on_interruption=True`).
+- **Interruptions and write tools:** `cancel_on_interruption=False` makes a call **asynchronous**.
+  - The context gets a "started" message, and the LLM may keep talking.
+  - The final result arrives later as a developer message.
+  - Pipecat adds standing `ASYNC_TOOL_INSTRUCTIONS` to the system instruction, telling the model to deliver a result that has arrived on the next turn, even if the conversation has moved on.
+  - Synchronous tools (the default) put an `IN_PROGRESS` tool message in the context and are cancelled on interruption.
+- **Timeouts:** a per-tool `timeout_secs`, or the service's `function_call_timeout_secs`, cancels the handler.
+  The write tools set none on purpose: a cancelled `await asyncio.to_thread(...)` doesn't stop the thread, so the database could commit while the model is told the call didn't complete.
+- **Filler speech:** `@llm.event_handler("on_function_calls_started")` receives a list of `FunctionCallFromLLM`, each with `.function_name` and `.tool_call_id`.
+  `await tts.queue_frame(TTSSpeakFrame("Let me check that."))` speaks while the tool runs. This follows the upstream examples.
+- **Model:** `gpt-6-luna` supports Chat Completions tools only with `reasoning_effort: "none"`, which the bot already sends through `Settings(extra=...)`.
+- **Adapter check:** `llm.get_llm_adapter().to_provider_tools_format(ToolsSchema(standard_tools=tools))` converts the schemas to OpenAI's format.
+  `ToolsSchema` is in `pipecat.adapters.llm.schemas.tools_schema`. `tests/test_bot_build.py` uses this conversion to catch malformed schemas offline.
+
+## Call identity, duration and ending
+
+- **Call ID:** after `create_transport(runner_args, ...)`, `runner_args.call_data` holds the parsed Twilio start message. `call_data.call_id` is the CallSid.
+- **Max call duration:** `FastAPIWebsocketParams(session_timeout=600)` fires the transport event `on_session_timeout(transport, websocket)`.
+  The bot queues `TTSSpeakFrame(goodbye)` and then `EndFrame()`. On `EndFrame`, `TwilioFrameSerializer` (with `auto_hang_up=True`, the default) ends the call through Twilio's REST API.
+  This needs `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`; without them the serializer raises at call start.
+- **Idle timeout:** `PipelineWorker(idle_timeout_secs=runner_args.pipeline_idle_timeout_secs)`. The runner passes 300 s.

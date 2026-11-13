@@ -1,0 +1,31 @@
+{
+  "name": "Maple Grove Family Clinic",
+  "timezone": "America/New_York",
+  "phone": "+1 555 010 4477",
+  "address": "200 Example Avenue, Suite 3, Springfield",
+  "location_notes": "Free parking behind the building. The entrance is on Birch Street.",
+  "hours": {
+    "monday": ["08:00", "17:00"],
+    "tuesday": ["08:00", "17:00"],
+    "wednesday": ["08:00", "17:00"],
+    "thursday": ["08:00", "19:00"],
+    "friday": ["08:00", "17:00"],
+    "saturday": ["09:00", "13:00"],
+    "sunday": null
+  },
+  "departments": [
+    "Family Medicine",
+    "Pediatrics",
+    "Cardiology",
+    "Dermatology",
+    "Orthopedics"
+  ],
+  "policies": {
+    "cancellation": "Please cancel or reschedule at least 24 hours before your appointment.",
+    "arrival": "Please arrive 15 minutes early and bring a photo ID.",
+    "new_patients": "New patients are welcome in every department.",
+    "late_arrival": "If you are more than 15 minutes late, we may need to reschedule."
+  },
+  "slot_minutes": 30,
+  "booking_window_days": 28
+}

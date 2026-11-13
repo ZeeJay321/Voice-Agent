@@ -1,0 +1,8 @@
+[
+  {"id": "dr-rivera", "name": "Dr. Elena Rivera", "specialty": "Family Medicine", "languages": ["English", "Spanish"]},
+  {"id": "dr-okafor", "name": "Dr. Samuel Okafor", "specialty": "Family Medicine", "languages": ["English"]},
+  {"id": "dr-lindqvist", "name": "Dr. Maja Lindqvist", "specialty": "Pediatrics", "languages": ["English", "Swedish"]},
+  {"id": "dr-patel", "name": "Dr. Arjun Patel", "specialty": "Cardiology", "languages": ["English", "Hindi"]},
+  {"id": "dr-chen", "name": "Dr. Grace Chen", "specialty": "Dermatology", "languages": ["English", "Mandarin"]},
+  {"id": "dr-novak", "name": "Dr. Tomas Novak", "specialty": "Orthopedics", "languages": ["English"]}
+]

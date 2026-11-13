@@ -1,4 +1,5 @@
-"""Voice agent bot: Twilio Media Streams -> Deepgram STT -> OpenAI LLM -> ElevenLabs TTS.
+"""Clinic receptionist voice bot: Twilio Media Streams -> Deepgram STT -> OpenAI LLM (with
+appointment tools) -> ElevenLabs or Kokoro TTS.
 
 Runs under Pipecat's development runner (``python -m app.bot -t twilio -x <public-host>``),
 which serves the Twilio TwiML webhook at ``POST /`` and the media WebSocket at ``/ws``.
@@ -8,11 +9,13 @@ Configuration is read from environment variables supplied by the process entrypo
 """
 
 import os
+import uuid
+from pathlib import Path
 
 from loguru import logger
 
 from pipecat.audio.vad.silero import SileroVADAnalyzer
-from pipecat.frames.frames import LLMRunFrame
+from pipecat.frames.frames import EndFrame, LLMRunFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -28,10 +31,23 @@ from pipecat.transports.base_transport import BaseTransport
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
 from pipecat.workers.runner import WorkerRunner
 
+from app.appointment_service import AppointmentService
+from app.db import DB_FILENAME
+from app.prompts import build_system_prompt, greeting
+from app.tools import WRITE_TOOLS, CallSession, build_tools
 from app.tts import create_tts_service, validate_tts_provider
 
 # Validated at import so an unsupported value stops the process at startup, not on the first call.
 TTS_PROVIDER = validate_tts_provider(os.getenv("TTS_PROVIDER", "elevenlabs"))
+
+# SQLite store in a mounted data directory (the Docker image sets DATA_DIR=/data). Opened at
+# import so a missing or unwritable directory fails at startup; schema and seed are created here.
+DATA_DIR = Path(os.getenv("DATA_DIR", "/data"))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+APPOINTMENTS = AppointmentService(DATA_DIR / DB_FILENAME)
+
+# Hard cap on call length; the idle timeout (from the runner) still applies as well.
+MAX_CALL_SECONDS = 600
 
 # Twilio only. The runner calls this lambda once it detects a Twilio "start" message,
 # then builds a TwilioFrameSerializer from TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN.
@@ -39,12 +55,38 @@ transport_params = {
     "twilio": lambda: FastAPIWebsocketParams(
         audio_in_enabled=True,
         audio_out_enabled=True,
+        session_timeout=MAX_CALL_SECONDS,
     ),
 }
 
 
+def create_llm(system_instruction: str) -> OpenAILLMService:
+    return OpenAILLMService(
+        # Passed explicitly so OPENAI_API_KEY never needs to be set.
+        api_key=os.environ["LLM_API_KEY"],
+        settings=OpenAILLMService.Settings(
+            # gpt-6-luna: OpenAI's fastest tier. Reasoning off ("none") for latency, and
+            # because Chat Completions only allows function calling on it with "none".
+            model=os.getenv("LLM_MODEL", "gpt-6-luna"),
+            max_completion_tokens=150,  # short spoken replies (max_tokens is deprecated)
+            extra={"reasoning_effort": "none"},  # merged into chat.completions.create(...)
+            system_instruction=system_instruction,
+        ),
+    )
+
+
+def filler_for(function_names: list[str]) -> str:
+    """Short phrase spoken while tools run, so the caller is not left in silence."""
+    if WRITE_TOOLS.intersection(function_names):
+        return "One moment while I take care of that."
+    return "Let me check that."
+
+
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
-    logger.info("Starting bot")
+    # Twilio CallSid, parsed from the stream's start message by create_transport.
+    call_data = runner_args.call_data
+    call_id = (call_data.call_id if call_data and call_data.call_id else None) or f"local-{uuid.uuid4()}"
+    logger.info(f"Starting bot for call {call_id}")
 
     stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
 
@@ -54,24 +96,15 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         elevenlabs_voice_id=os.getenv("ELEVENLABS_VOICE_ID"),
     )
 
-    llm = OpenAILLMService(
-        # Passed explicitly so OPENAI_API_KEY never needs to be set.
-        api_key=os.environ["LLM_API_KEY"],
-        settings=OpenAILLMService.Settings(
-            # gpt-6-luna: OpenAI's fastest tier. Reasoning off ("none") for latency, and
-            # because Chat Completions only allows function calling on it with "none".
-            model=os.getenv("LLM_MODEL", "gpt-6-luna"),
-            max_completion_tokens=150,  # short spoken replies (max_tokens is deprecated)
-            extra={"reasoning_effort": "none"},  # merged into chat.completions.create(...)
-            system_instruction=(
-                "You are a helpful assistant in a voice conversation. Your responses will be "
-                "spoken aloud, so avoid emojis, bullet points, or other formatting that can't be "
-                "spoken. Respond in one or two short sentences."
-            ),
-        ),
-    )
+    # Built per call so the prompt carries today's date in the clinic's timezone.
+    llm = create_llm(build_system_prompt(APPOINTMENTS.clinic, APPOINTMENTS.now()))
 
-    context = LLMContext()
+    @llm.event_handler("on_function_calls_started")
+    async def on_function_calls_started(service, function_calls):
+        await tts.queue_frame(TTSSpeakFrame(filler_for([f.function_name for f in function_calls])))
+
+    session = CallSession(call_id=call_id)
+    context = LLMContext(tools=build_tools(APPOINTMENTS, session))
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
         user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
@@ -105,15 +138,26 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info("Client connected")
-        context.add_message(
-            {"role": "developer", "content": "Please introduce yourself to the user."}
-        )
+        context.add_message({
+            "role": "developer",
+            "content": f"Greet the caller with exactly: {greeting(APPOINTMENTS.clinic['name'])}",
+        })
         await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):
         logger.info("Client disconnected")
         await runner.cancel()
+
+    @transport.event_handler("on_session_timeout")
+    async def on_session_timeout(transport, websocket):
+        logger.info(f"Call {call_id} reached the {MAX_CALL_SECONDS} s limit; ending it")
+        # EndFrame lets the goodbye play, then the Twilio serializer hangs up the call.
+        await worker.queue_frames([
+            TTSSpeakFrame("We've reached the time limit for this call. Please call back if you "
+                          "need anything else. Goodbye."),
+            EndFrame(),
+        ])
 
     await runner.run()
 
