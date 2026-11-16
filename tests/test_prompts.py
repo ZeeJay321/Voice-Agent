@@ -48,6 +48,16 @@ def test_safety_rules_present():
         "never calculate dates yourself",
         "Offer at most three times",
         "ask them to repeat it",
+        "Is there anything else I can help you with?",
+        "Never call end_call while a request is still in progress",
+        "Join them into one answer and reply only once",
+        "Do not call get_appointment until you have all three",
+        "Call end_call only if the caller clearly says no",
+        "means they want more help",
+        "offer the earliest times returned",
+        "International numbers with a country code",
+        "If a number starts with 0 or is not a 10-digit US number, ask for the country code",
+        "Confirmation numbers are always six letters and numbers",
     ]:
         assert rule in text, rule
 

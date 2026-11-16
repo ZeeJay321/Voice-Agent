@@ -138,8 +138,18 @@ Used by `app/tools.py` and `app/bot.py`. Verified against `vendor/pipecat` v1.15
 
 ## Call identity, duration and ending
 
-- **Call ID:** after `create_transport(runner_args, ...)`, `runner_args.call_data` holds the parsed Twilio start message. `call_data.call_id` is the CallSid.
+- **Call ID:** after `create_transport(runner_args, ...)`, `runner_args.call_data` holds the parsed start message. `call_data.call_id` is the Telnyx `call_control_id` or the Twilio CallSid.
 - **Max call duration:** `FastAPIWebsocketParams(session_timeout=600)` fires the transport event `on_session_timeout(transport, websocket)`.
-  The bot queues `TTSSpeakFrame(goodbye)` and then `EndFrame()`. On `EndFrame`, `TwilioFrameSerializer` (with `auto_hang_up=True`, the default) ends the call through Twilio's REST API.
-  This needs `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`; without them the serializer raises at call start.
+  The bot queues `TTSSpeakFrame(goodbye)` and then `EndFrame()`. On `EndFrame`, the provider's serializer (with `auto_hang_up=True`, the default) ends the call through its REST API.
+  Telnyx needs `TELNYX_API_KEY`; Twilio needs `TWILIO_ACCOUNT_SID` and `TWILIO_AUTH_TOKEN`. Without them the serializer raises at call start.
 - **Idle timeout:** `PipelineWorker(idle_timeout_secs=runner_args.pipeline_idle_timeout_secs)`. The runner passes 300 s.
+
+## Telnyx
+
+The bot runs on Telnyx by default (`-t telnyx`); `-t twilio` still works with the same pipeline.
+
+- **Webhook:** the runner answers `POST /` with TeXML: `<Connect><Stream url="wss://<proxy>/ws" bidirectionalMode="rtp">`. Point a Telnyx TeXML Application's voice webhook at `https://<proxy>/`.
+- **Detection:** `parse_telephony_websocket` recognises Telnyx by a top-level `stream_id` plus `start.call_control_id`. `call_data` has `stream_id`, `call_id` (the `call_control_id`), `outbound_encoding` (from `start.media_format.encoding`), `from` and `to`.
+- **Serializer:** `create_transport` builds `TelnyxFrameSerializer(stream_id, call_control_id, outbound_encoding, inbound_encoding="PCMU", api_key=TELNYX_API_KEY)`. Audio is 8 kHz; the default encodings are PCMU.
+- **`transport_params`:** the bot's dict replaces Pipecat's defaults, so it needs a `"telnyx"` entry. Both providers share `telephony_params()`, which sets `session_timeout`.
+- **Not yet checked on a live call:** the encoding Telnyx actually sends, and Telnyx webhook signature validation (Telnyx signs with Ed25519, unlike Twilio's HMAC).

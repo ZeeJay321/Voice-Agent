@@ -1,11 +1,11 @@
 # Voice Agent: Doctor Appointment Receptionist
 
-An AI phone receptionist for a fictional clinic. Callers dial a Twilio number and talk to an
+An AI phone receptionist for a fictional clinic. Callers dial a Telnyx number and talk to an
 automated assistant that finds doctors, books, reschedules and cancels appointments, answers
 questions about the clinic, and records call-back requests for staff.
 
 ```
-Caller ⇄ Twilio Media Streams ⇄ WebSocket ⇄ Pipecat pipeline
+Caller ⇄ Telnyx media stream ⇄ WebSocket ⇄ Pipecat pipeline
                                               ├─ Deepgram     speech-to-text
                                               ├─ OpenAI       language model + appointment tools
                                               ├─ ElevenLabs   text-to-speech (or local Kokoro)
@@ -25,6 +25,7 @@ clinic, doctors, patients and phone numbers are fictional. Never use real patien
 | Cancellation | Verifies the caller, reads the appointment back, and cancels only after a clear yes. |
 | Enquiries | Upcoming appointment details (after verification), clinic hours, location, contact, departments and policies. |
 | Staff handoff | Records a call-back request (name, number, reason) and says staff will call back. There is no live transfer, and the agent never claims one. |
+| Ending the call | After a task is done, asks whether the caller needs anything else. If not, `end_call` speaks a fixed goodbye and hangs up. |
 | Safety | For emergencies, it tells the caller to call 911 and offers a call back. It never diagnoses or gives medication or treatment advice. |
 
 ### Safety rules enforced in code
@@ -75,7 +76,7 @@ The prompt describes these rules, but the code and database enforce them whateve
 
 - Docker. The image targets `linux/amd64` because `pipecat-ai` 1.x needs `onnxruntime>=1.24.3`, which has no Intel-macOS builds.
 - [ngrok](https://ngrok.com/), or any public HTTPS tunnel, for local development.
-- Accounts with Twilio, Deepgram, OpenAI and, unless you use Kokoro, ElevenLabs.
+- Accounts with Telnyx, Deepgram, OpenAI and, unless you use Kokoro, ElevenLabs.
 
 ## Configuration
 
@@ -83,15 +84,17 @@ Copy `.env.example` to `.env` and fill in the values. `.env` is git-ignored and 
 
 | Variable | Description |
 |---|---|
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Twilio credentials, used to end calls through the REST API |
+| `TELNYX_API_KEY` | Telnyx API key, used to end calls through the Call Control API. Without it, calls fail at start |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | Only if you run with `-t twilio` instead of Telnyx |
 | `DEEPGRAM_API_KEY` | Deepgram speech-to-text |
 | `TTS_PROVIDER` | `elevenlabs` (default) or `kokoro`. Kokoro runs locally, needs no key, and its model is baked into the image |
 | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID` | ElevenLabs text-to-speech and the voice to use (required when `TTS_PROVIDER=elevenlabs`) |
 | `LLM_PROVIDER` | `openai` (default) |
 | `LLM_API_KEY` | API key for the LLM provider |
 | `LLM_MODEL` | Optional. Default `gpt-6-luna`, with reasoning off, which is required for its tool calling |
-| `PUBLIC_URL` | Public HTTPS URL that Twilio can reach |
+| `PUBLIC_URL` | Public HTTPS URL that Telnyx can reach |
 | `DATA_DIR` | Directory for `appointments.db`. The image sets `/data`; mount a volume there |
+| `LOG_LEVEL` | Optional. `INFO` (default) keeps conversations, names and phone numbers out of the logs. `DEBUG` logs every LLM request and tool argument; use it only with fake data |
 
 The process reads its configuration only from the environment. Pass it in once, at the entrypoint (`docker run --env-file .env`). The code never loads `.env` itself.
 
@@ -114,13 +117,35 @@ docker run --rm -p 7860:7860 --env-file .env \
   voice-agent -x <public-host>
 ```
 
-In the Twilio console, set the phone number's **A call comes in** webhook to `https://<public-host>/` with method `POST`. Then call the number.
+In the Telnyx portal:
+1. Create a **TeXML Application** with the voice webhook `https://<public-host>/`, method `POST`.
+2. Assign your phone number to that application.
+3. Call the number.
+
+`<public-host>` must be the same in the webhook and in `-x`. The runner answers the webhook with TeXML that tells Telnyx to stream audio to `wss://<public-host>/ws`. On ngrok's free plan the host changes each restart, so update the webhook too.
+
+To use Twilio instead, override the entrypoint's transport: `docker run ... --entrypoint python voice-agent -m app.bot -t twilio --host 0.0.0.0 -x <public-host>`, set the Twilio variables, and point the number's **A call comes in** webhook at the same URL.
 
 **About the data volume:**
 - `-v voice-agent-data:/data` keeps the SQLite database in a named Docker volume, so bookings survive calls and container restarts. The volume is owned by the container's non-root user.
 - On first start the schema is created and seeded. Later starts only add slots, to keep a rolling 28-day window.
 - Without `-v`, data is lost when the container is removed.
 - To start over with fresh seed data, run `docker volume rm voice-agent-data`.
+
+## Testing in the browser
+
+No phone provider or ngrok is needed: Pipecat's WebRTC client talks to the same pipeline.
+
+```bash
+docker build -t voice-agent .
+docker run --rm --network host --env-file .env -v voice-agent-data:/data voice-agent -t webrtc
+```
+
+Open `http://localhost:7860/client`, click **Connect** and allow the microphone.
+
+- On macOS, enable **Docker Desktop → Settings → Resources → Network → Enable host networking** once. WebRTC audio uses random UDP ports that `-p` cannot map.
+- Browser sessions have no 10-minute cap (that setting is telephony-only); the 5-minute idle timeout still applies. Each session gets a `local-...` call id.
+- A warning that `on_session_timeout` is not registered is expected in this mode.
 
 ## Tests
 
@@ -243,5 +268,5 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
   - no encryption at rest beyond the host's
   - no access control, retention or monitoring
   - call audio and transcripts pass through third-party services
-- **Unprotected endpoints.** The Pipecat development runner serves the webhook and WebSocket. Twilio signature validation and a `/ws` token aren't implemented yet.
+- **Unprotected endpoints.** The Pipecat development runner serves the webhook and WebSocket. Telnyx webhook signature validation and a `/ws` token aren't implemented yet.
 - **English only, one clinic timezone** (America/New_York), and fixed 30-minute slots.

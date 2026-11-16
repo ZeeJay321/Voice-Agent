@@ -15,7 +15,6 @@ def test_successful_verification_returns_details(service):
     ("AAAAAA", SEEDED_NAME, SEEDED_PHONE),        # wrong code
     (SEEDED_CODE, "John Testpatient", SEEDED_PHONE),  # wrong name
     (SEEDED_CODE, SEEDED_NAME, "+15550009999"),   # wrong phone
-    (SEEDED_CODE, SEEDED_NAME, "12"),             # malformed phone
     ("HX3PVA", SEEDED_NAME, SEEDED_PHONE),        # someone else's code
 ])
 def test_failures_are_generic(service, code, name, phone):
@@ -45,3 +44,28 @@ def test_changes_require_verification(service):
         service.propose_cancellation(CALL_A, None)
     with pytest.raises(IdentityFailed):
         service.propose_reschedule(CALL_A, None, "2026-11-18T09:00")
+
+
+@pytest.mark.parametrize("code,phone", [
+    ("5431", SEEDED_PHONE),          # too short
+    ("K7RT4MX", SEEDED_PHONE),       # too long
+    ("K7RT4B", SEEDED_PHONE),        # B is not in the code alphabet
+    (SEEDED_CODE, "12"),             # malformed phone
+    (SEEDED_CODE, "03369372514"),    # local number without country code
+])
+def test_format_errors_do_not_count_toward_lockout(service, code, phone):
+    for _ in range(5):
+        with pytest.raises(InvalidInput):
+            service.verify_identity(CALL_A, code, SEEDED_NAME, phone)
+    # Still not locked: the real details verify.
+    assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE)["status"] == "booked"
+
+
+def test_phone_normalization():
+    from app.appointment_service import normalize_phone
+
+    assert normalize_phone("(555) 000-0001") == "+15550000001"
+    assert normalize_phone("+92 333 8460980") == "+923338460980"
+    assert normalize_phone("0092 333 8460980") == "+923338460980"
+    with pytest.raises(InvalidInput, match="country code"):
+        normalize_phone("0336 9372514")

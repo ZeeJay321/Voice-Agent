@@ -43,7 +43,7 @@ def test_every_tool_has_a_handler_and_valid_schema(tools):
     expected = {"search_doctors", "check_availability", "get_clinic_info", "propose_booking",
                 "book_appointment", "get_appointment", "propose_reschedule",
                 "reschedule_appointment", "propose_cancellation", "cancel_appointment",
-                "transfer_to_staff"}
+                "transfer_to_staff", "end_call"}
     assert set(tools) == expected
     for schema in tools.values():
         assert schema.handler is not None
@@ -137,3 +137,31 @@ def test_unexpected_error_is_generic(tools, service, monkeypatch):
     result = call(fresh, "search_doctors", name="Rivera")
     assert result == {"ok": False, "error": "internal_error",
                       "message": "Sorry, something went wrong on my side."}
+
+
+def test_end_call_speaks_goodbye_then_ends_without_running_the_llm(tools):
+    from pipecat.frames.frames import EndFrame, TTSSpeakFrame
+
+    from app.tools import GOODBYE
+
+    queued, calls = [], []
+
+    class FakeWorker:
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    @dataclass
+    class EndCallParams:
+        function_name: str = "end_call"
+        arguments: dict = field(default_factory=dict)
+        pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+
+        async def result_callback(self, result, properties=None):
+            calls.append((result, properties))
+
+    asyncio.run(tools["end_call"].handler(EndCallParams()))
+    assert calls[0][0] == {"ok": True}
+    assert calls[0][1].run_llm is False
+    assert [type(f) for f in queued] == [TTSSpeakFrame, EndFrame]
+    assert queued[0].text == GOODBYE
+    assert queued[0].interruptible is False

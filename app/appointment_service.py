@@ -86,7 +86,17 @@ class NotFound(AppointmentError):
 
 
 def normalize_phone(raw: str | None) -> str:
+    """E.164 form. 10 digits are a US number; others must start with their country code.
+
+    A leading "00" (international dialling prefix) is dropped. A remaining leading 0 is a local
+    trunk prefix (e.g. Pakistan's 0336...), which cannot be stored without the country code.
+    """
     digits = re.sub(r"\D", "", raw or "")
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if digits.startswith("0"):
+        raise InvalidInput("Please include the country code, for example plus nine two for "
+                           "Pakistan, instead of the leading zero.")
     if len(digits) == 10:
         digits = "1" + digits
     if not 11 <= len(digits) <= 15:
@@ -96,6 +106,19 @@ def normalize_phone(raw: str | None) -> str:
 
 def normalize_code(raw: str | None) -> str:
     return re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
+
+
+def validate_code_format(raw: str | None) -> str:
+    """Normalized code, or InvalidInput if it cannot be a confirmation number at all.
+
+    The format is public, so rejecting it reveals nothing about any appointment, and it keeps
+    impossible codes from using up the caller's verification attempts.
+    """
+    code = normalize_code(raw)
+    if len(code) != CODE_LENGTH or any(c not in CODE_ALPHABET for c in code):
+        raise InvalidInput("Confirmation numbers have six letters and numbers, for example "
+                           "K 7 R T 4 M. Please check it and say it again.")
+    return code
 
 
 def spoken_datetime(dt: datetime) -> str:
@@ -464,6 +487,10 @@ class AppointmentService:
         """
         def run(conn):
             _require(confirmation_code=confirmation_code, patient_name=patient_name, phone=phone)
+            # Format errors are not identity failures: they are checked first, reported
+            # specifically, and not counted toward the lockout.
+            code = validate_code_format(confirmation_code)
+            phone_e164 = normalize_phone(phone)
             failures = conn.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE call_id = ? AND operation = 'verify_identity' "
                 "AND outcome = ?",
@@ -475,14 +502,10 @@ class AppointmentService:
                     "I can arrange for a staff member to call you back."
                 )
             generic = IdentityFailed("I couldn't verify those details. Please check them and try again.")
-            try:
-                phone_e164 = normalize_phone(phone)
-            except InvalidInput:
-                raise generic from None
             row = conn.execute(
                 "SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id "
                 "WHERE a.confirmation_code = ? AND p.name_key = ? AND p.phone = ?",
-                (normalize_code(confirmation_code), db.normalize_name(patient_name), phone_e164),
+                (code, db.normalize_name(patient_name), phone_e164),
             ).fetchone()
             if row is None:
                 raise generic

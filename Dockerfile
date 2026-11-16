@@ -50,4 +50,4 @@ VOLUME /data
 EXPOSE 7860
 
 # Configuration comes only from the environment (e.g. `docker run --env-file .env`).
-ENTRYPOINT ["python", "-m", "app.bot", "-t", "twilio", "--host", "0.0.0.0"]
+ENTRYPOINT ["python", "-m", "app.bot", "-t", "telnyx", "--host", "0.0.0.0"]

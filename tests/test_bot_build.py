@@ -14,8 +14,7 @@ FAKE_ENV = {
     "ELEVENLABS_API_KEY": "fake",
     "ELEVENLABS_VOICE_ID": "fake",
     "LLM_API_KEY": "fake",
-    "TWILIO_ACCOUNT_SID": "AC00000000000000000000000000000000",
-    "TWILIO_AUTH_TOKEN": "fake",
+    "TELNYX_API_KEY": "fake",
 }
 
 
@@ -33,7 +32,8 @@ def bot(tmp_path, monkeypatch):
 def test_bot_module_starts_with_database(bot, tmp_path):
     assert (tmp_path / "data" / "appointments.db").exists()
     assert bot.MAX_CALL_SECONDS == 600
-    assert bot.transport_params["twilio"]().session_timeout == 600
+    for provider in ("telnyx", "twilio"):
+        assert bot.transport_params[provider]().session_timeout == 600
 
 
 def test_llm_settings_unchanged_and_tools_convert(bot):
@@ -68,3 +68,19 @@ def test_unknown_tts_provider_fails_at_startup(tmp_path, monkeypatch):
 def test_filler_phrases(bot):
     assert bot.filler_for(["check_availability"]) == "Let me check that."
     assert bot.filler_for(["book_appointment"]) == "One moment while I take care of that."
+    assert bot.filler_for(["end_call"]) is None
+
+
+def test_unknown_log_level_fails_at_startup(tmp_path, monkeypatch):
+    for key, value in FAKE_ENV.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("LOG_LEVEL", "chatty")
+    sys.modules.pop("app.bot", None)
+    with pytest.raises(ValueError, match="Unknown LOG_LEVEL"):
+        importlib.import_module("app.bot")
+    sys.modules.pop("app.bot", None)
+
+
+def test_log_level_defaults_to_info(bot):
+    assert bot.LOG_LEVEL == "INFO"

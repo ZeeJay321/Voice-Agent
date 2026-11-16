@@ -17,18 +17,23 @@ from dataclasses import dataclass
 from loguru import logger
 from pipecat.adapters.llm.schemas.direct_function import tool_options
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+from pipecat.frames.frames import EndFrame, FunctionCallResultProperties, TTSSpeakFrame
 from pipecat.services.llm_service import FunctionCallParams
 
 from app.appointment_service import AppointmentError, AppointmentService
 
 WRITE_TOOLS = frozenset({"book_appointment", "reschedule_appointment", "cancel_appointment"})
+END_CALL_TOOL = "end_call"
+GOODBYE = "Thank you for calling. Have a great day. Goodbye."
 
 _ISO_START = {
     "type": "string",
     "description": "Exact local clinic date and time, format YYYY-MM-DDTHH:MM, copied from a slot "
                    "returned by check_availability.",
 }
-_PHONE = {"type": "string", "description": "The caller's phone number, digits only, with area code."}
+_PHONE = {"type": "string",
+          "description": "The caller's phone number, digits only, with area code, and with the "
+                         "country code (e.g. 92...) if it is not a US number."}
 _TOKEN = {"type": "string", "description": "The token returned by the matching propose tool."}
 _CONFIRM_NOTE = ("Read the readback to the caller and wait for an explicit yes before calling "
                  "the write tool with this token.")
@@ -102,6 +107,18 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
     async def transfer_to_staff(params: FunctionCallParams):
         await run(params, service.record_callback, arg(params, "name"), arg(params, "phone"),
                   arg(params, "reason"))
+
+    async def end_call(params: FunctionCallParams):
+        # The goodbye is spoken by code, not the model, and the LLM is not run again, so nothing
+        # follows it. Both frames are uninterruptible so the caller talking over the goodbye
+        # cannot drop it or the hang-up. EndFrame lets queued audio finish, then the telephony
+        # serializer hangs up (a browser session just closes).
+        logger.info(f"Call {session.call_id} ended by the assistant")
+        await params.result_callback({"ok": True},
+                                     properties=FunctionCallResultProperties(run_llm=False))
+        goodbye = TTSSpeakFrame(GOODBYE)
+        goodbye.interruptible = False
+        await params.pipeline_worker.queue_frames([goodbye, EndFrame()])
 
     # ---- write tools (never cancelled by an interruption) -------------------------------
 
@@ -180,7 +197,8 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             name="get_appointment",
             description="Verify the caller and look up their appointment. Needs the confirmation "
                         "number, the patient's name and the phone number on file. Required before "
-                        "sharing details, rescheduling or cancelling.",
+                        "sharing details, rescheduling or cancelling. Call only after the caller "
+                        "has given all three; never call it with missing values.",
             properties={
                 "confirmation_code": {"type": "string",
                                       "description": "Confirmation number, letters and digits."},
@@ -234,5 +252,14 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             },
             required=["reason", "name", "phone"],
             handler=transfer_to_staff,
+        ),
+        FunctionSchema(
+            name=END_CALL_TOOL,
+            description="Say goodbye and hang up. Use only when the caller clearly says no to "
+                        "needing anything else, or says goodbye. Never after a \"yes\" or a new "
+                        "question. The goodbye is spoken for you.",
+            properties={},
+            required=[],
+            handler=end_call,
         ),
     ]
