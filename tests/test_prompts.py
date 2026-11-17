@@ -83,10 +83,9 @@ def test_safety_rules_present():
         "do not ask whether to reschedule first",
         "including every digit of the phone number",
         "go straight to propose_booking",
-        "ignore spaces, \"and\" and filler words",
+        "never convert them yourself",
         "ask only for the missing part",
         "Never say \"readback\", \"propose\" or \"token\"",
-        "expand \"double X\" to XX and \"triple X\" to XXX",
         "If a tool says a value is invalid or incomplete, name it",
     ]:
         assert rule in text, rule

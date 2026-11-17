@@ -123,8 +123,9 @@ _ISO_START = {
                    "returned by check_availability.",
 }
 _PHONE = {"type": "string",
-          "description": "The caller's phone number, digits only, with area code, and with the "
-                         "country code (e.g. 92...) if it is not a US number."}
+          "description": "The caller's phone number exactly as they said it, words included "
+                         "(e.g. \"plus nine two triple three ...\"). Do not convert it to "
+                         "digits yourself; the tool does that."}
 _TOKEN = {"type": "string", "description": "The token returned by the matching propose tool."}
 _CONFIRM_NOTE = ("Read the readback to the caller and wait for an explicit yes before calling "
                  "the write tool with this token.")
@@ -136,6 +137,7 @@ class CallSession:
 
     call_id: str
     verified_appointment_id: int | None = None
+    low_mood_acknowledged: bool = False  # end_call refuses for low mood only once per call
 
 
 def build_tools(service: AppointmentService, session: CallSession) -> list[FunctionSchema]:
@@ -218,7 +220,8 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
                            "offer a staff call back.",
             })
             return
-        if caller_sounds_low(caller_words):
+        if caller_sounds_low(caller_words) and not session.low_mood_acknowledged:
+            session.low_mood_acknowledged = True
             logger.info(f"Call {session.call_id} tool end_call -> refused (caller sounds low)")
             await params.result_callback({
                 "ok": False, "error": "caller_sounds_low",
@@ -331,7 +334,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
                         "Call only after the caller has given both; never call it with missing values.",
             properties={
                 "confirmation_code": {"type": "string",
-                                      "description": "Confirmation number, letters and digits."},
+                                      "description": "Confirmation number exactly as the caller "
+                                                     "said it (e.g. \"four double d four h j\"); "
+                                                     "the tool converts it."},
                 "phone": _PHONE,
             },
             required=["confirmation_code", "phone"],

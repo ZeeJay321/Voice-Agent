@@ -85,13 +85,42 @@ class NotFound(AppointmentError):
     code = "not_found"
 
 
+_DIGIT_WORDS = {"zero": "0", "oh": "0", "o": "0", "nought": "0", "one": "1", "two": "2",
+                "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7", "eight": "8",
+                "nine": "9"}
+_REPEAT_WORDS = {"double": 2, "triple": 3}
+_FILLER_WORDS = {"and", "uh", "um", "er", "its", "it's", "is", "my", "number", "the", "code",
+                 "confirmation", "booking", "phone", "plus", "dash", "space"}
+
+
+def spoken_to_chars(raw: str | None) -> str:
+    """Turn a number or code as spoken into its characters, in code rather than by the model.
+
+    "plus nine two triple three" -> "92333", "four double d four h j" -> "4dd4hj". Digits and
+    already-converted text pass through, so words, digits or a mix all work. Filler words are
+    dropped; "double X" / "triple X" repeat the first character of X.
+    """
+    tokens = re.findall(r"[a-z0-9']+", (raw or "").lower().replace("\u2019", "'"))
+    out, repeat = [], 1
+    for token in tokens:
+        if token in _REPEAT_WORDS:
+            repeat = _REPEAT_WORDS[token]
+            continue
+        if token in _FILLER_WORDS:
+            continue
+        chars = _DIGIT_WORDS.get(token, token)
+        out.append(chars[0] * repeat + chars[1:])
+        repeat = 1
+    return "".join(out)
+
+
 def normalize_phone(raw: str | None) -> str:
     """E.164 form. 10 digits are a US number; others must start with their country code.
 
     A leading "00" (international dialling prefix) is dropped. A remaining leading 0 is a local
     trunk prefix (e.g. Pakistan's 0336...), which cannot be stored without the country code.
     """
-    digits = re.sub(r"\D", "", raw or "")
+    digits = re.sub(r"\D", "", spoken_to_chars(raw))
     if digits.startswith("00"):
         digits = digits[2:]
     if digits.startswith("0"):
@@ -140,7 +169,7 @@ def spoken_phone(e164: str) -> str:
 
 
 def normalize_code(raw: str | None) -> str:
-    return re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
+    return re.sub(r"[^A-Z0-9]", "", spoken_to_chars(raw).upper())
 
 
 def validate_code_format(raw: str | None) -> str:

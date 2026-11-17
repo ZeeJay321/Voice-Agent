@@ -348,3 +348,11 @@ def test_goodbye_after_low_mood_is_gentle(tools):
 def test_ordinary_goodbyes_are_not_low_mood(text):
     from app.tools import caller_sounds_low
     assert not caller_sounds_low(text)
+
+
+def test_low_mood_refuses_only_once_per_call(tools):
+    ctx = FakeContext("No. Goodbye. I'm sad.")
+    _, first = _run_end_call(tools, ctx)
+    queued, second = _run_end_call(tools, ctx)
+    assert first[0]["error"] == "caller_sounds_low"
+    assert second[0] == {"ok": True} and queued  # the next goodbye ends the call

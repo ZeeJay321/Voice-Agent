@@ -84,3 +84,27 @@ def test_phones_match_allows_trunk_zero_after_country_code():
 def test_verification_accepts_trunk_zero(service):
     # Seeded phone +15550000001; "+1 0555..." is the same number with a stray trunk 0.
     assert service.verify_identity(CALL_A, SEEDED_CODE, "+1 0555 000 0001")["status"] == "booked"
+
+
+@pytest.mark.parametrize("spoken,digits", [
+    ("plus nine two triple three eight four six zero nine eight zero", "+923338460980"),
+    ("+92 triple 3 846 0980", "+923338460980"),
+    ("9 2 3 3 3 8 4 6 0 9 8 0", "+923338460980"),
+    ("five five five oh one oh, nine nine nine nine", "+15550109999"),
+    ("five five five, zero double one, double nine double nine", "+15550119999"),
+])
+def test_spoken_phone_numbers_are_converted_in_code(spoken, digits):
+    from app.appointment_service import normalize_phone
+    assert normalize_phone(spoken) == digits
+
+
+@pytest.mark.parametrize("spoken", ["four double d four h j", "4 D D 4 H J", "4DD4HJ",
+                                    "four, double D, four H J", "It's 4 double d 4 h j"])
+def test_spoken_codes_are_converted_in_code(spoken):
+    from app.appointment_service import normalize_code
+    assert normalize_code(spoken) == "4DD4HJ"
+
+
+def test_verification_accepts_spoken_words(service):
+    result = service.verify_identity(CALL_A, "k seven r t four m", "five five five triple zero triple zero one")
+    assert result["confirmation_code"] == SEEDED_CODE
