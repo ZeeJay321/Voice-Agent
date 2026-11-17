@@ -67,6 +67,7 @@ def test_safety_rules_present():
         "check and offer them; do not ask which time",
         "do not ask whether to reschedule first",
         "including every digit of the phone number",
+        "go straight to propose_booking",
     ]:
         assert rule in text, rule
 
