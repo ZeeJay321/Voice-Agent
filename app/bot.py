@@ -24,6 +24,7 @@ from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import EndFrame, TranscriptionFrame, TTSSpeakFrame
 from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
+from pipecat.processors.frame_processor import FrameDirection
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import (
@@ -146,6 +147,22 @@ def transcript_shape(text: str) -> str:
     return f"words={len(text.split())} numbers={len(_NUMBER_WORDS.findall(text.lower()))}"
 
 
+class TranscriptKeepingDeepgramSTT(DeepgramSTTService):
+    """Deepgram STT whose final transcripts survive interruptions.
+
+    An interruption clears the frames still queued in each processor. When a turn is started
+    by a transcript (an interim arriving just after the previous turn ended), the final
+    transcript queued right behind that interim was cleared too, so the caller's words (often
+    a phone number at the end of a long sentence) never reached the model. Uninterruptible
+    frames are kept when a queue is cleared.
+    """
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, TranscriptionFrame):
+            frame.interruptible = False
+        await super().push_frame(frame, direction)
+
+
 class TranscriptShapeLogger(BaseObserver):
     """Logs the shape of each final speech-to-text result, to tell a transcript the
     speech service never sent apart from one the pipeline lost."""
@@ -163,7 +180,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     call_id = (call_data.call_id if call_data and call_data.call_id else None) or f"local-{uuid.uuid4()}"
     logger.info(f"Starting bot for call {call_id}")
 
-    stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
+    stt = TranscriptKeepingDeepgramSTT(api_key=os.environ["DEEPGRAM_API_KEY"])
 
     # One HTTP session per call for ElevenLabs, closed when the call ends.
     http_session = aiohttp.ClientSession() if TTS_PROVIDER == "elevenlabs" else None

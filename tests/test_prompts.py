@@ -76,6 +76,7 @@ def test_safety_rules_present():
         "Keep everything the caller tells you for the whole call",
         "Before asking for any detail, check the conversation",
         "If the caller corrects something, use the correction from then on",
+        "never say you were wrong unless you were",
         "Answer only what the caller asked",
         "They never mean the caller wants to hang up",
         "the spelled letters win over how it sounded",

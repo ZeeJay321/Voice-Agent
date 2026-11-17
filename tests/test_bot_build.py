@@ -132,3 +132,28 @@ def test_skip_repeated_sentence_drops_only_immediate_exact_repeats():
     assert say("What's the confirmation number?", 0.4) == ""  # same reply, repeated
     assert say("And the phone number?", 0.8) == "And the phone number?"
     assert say("And the phone number?", 10.0) == "And the phone number?"  # a later turn
+
+
+def test_final_transcripts_survive_interruptions():
+    import asyncio
+
+    from pipecat.frames.frames import InterimTranscriptionFrame, TranscriptionFrame
+    from pipecat.services.deepgram.stt import DeepgramSTTService
+
+    from app.bot import TranscriptKeepingDeepgramSTT
+
+    pushed = []
+
+    async def fake_push(self, frame, direction=None):
+        pushed.append(frame)
+
+    stt = TranscriptKeepingDeepgramSTT(api_key="fake-key")
+    original = DeepgramSTTService.push_frame
+    DeepgramSTTService.push_frame = fake_push
+    try:
+        asyncio.run(stt.push_frame(TranscriptionFrame("plus nine two", "u", "t")))
+        asyncio.run(stt.push_frame(InterimTranscriptionFrame("plus nine", "u", "t")))
+    finally:
+        DeepgramSTTService.push_frame = original
+    assert pushed[0].interruptible is False
+    assert pushed[1].interruptible is True  # interims may still be dropped

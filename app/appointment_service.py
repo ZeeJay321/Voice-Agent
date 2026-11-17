@@ -352,6 +352,16 @@ class AppointmentService:
             params.append(day.isoformat())
         return [r[0] for r in conn.execute(sql + " ORDER BY s.start_at", params)]
 
+    def _unavailable_reason(self, conn, doctor: sqlite3.Row, day: date) -> str:
+        """Why a day has nothing free, so the caller hears a reason and not just "no"."""
+        works = conn.execute(
+            "SELECT 1 FROM slots WHERE doctor_id = ? AND start_at LIKE ? LIMIT 1",
+            (doctor["id"], f"{day.isoformat()}T%"),
+        ).fetchone()
+        if not works:
+            return f"{doctor['name']} does not see patients on {day:%A}s."
+        return f"{doctor['name']} has no free times left on {day:%A}, {day:%B} {day.day}."
+
     def _alternatives(self, conn, doctor_id: str, target: datetime) -> list[dict]:
         """Nearest free slots on the same day, otherwise the next free slots after that day."""
         now = self.now()
@@ -509,8 +519,11 @@ class AppointmentService:
                 if self._slot_free(conn, doctor["id"], target.isoformat(timespec="minutes")):
                     slots = [self._slot_dict(target.isoformat(timespec="minutes"))]
                     return {"doctor": doctor["name"], "available": True, "slots": slots}, None
-                return {"doctor": doctor["name"], "available": False,
-                        "slots": self._alternatives(conn, doctor["id"], target)}, None
+                result = {"doctor": doctor["name"], "available": False,
+                          "slots": self._alternatives(conn, doctor["id"], target)}
+                if not self._free_slots(conn, doctor["id"], self.now(), day):
+                    result["reason"] = self._unavailable_reason(conn, doctor, day)
+                return result, None
             if self._hours(day) is None:
                 raise ClosedHours(f"The clinic is closed on {day:%A}s.")
             self._check_window(day)
@@ -520,6 +533,7 @@ class AppointmentService:
                         "slots": [self._slot_dict(s) for s in free[:MAX_SLOTS_OFFERED]]}, None
             target = datetime.combine(day, time.max.replace(microsecond=0))
             return {"doctor": doctor["name"], "available": False,
+                    "reason": self._unavailable_reason(conn, doctor, day),
                     "slots": self._alternatives(conn, doctor["id"], target)}, None
 
         return self._run(call_id, "check_availability", run)
