@@ -55,8 +55,9 @@ def test_safety_rules_present():
         "Call end_call only if the caller clearly says no",
         "means they want more help",
         "offer the earliest times returned",
-        "International numbers with a country code",
-        "If a number starts with 0 or is not a 10-digit US number, ask for the country code",
+        "Numbers with a country code",
+        "never judge their length, the tools do",
+        "Ask for the country code only if a number starts with 0",
         "Confirmation numbers are always six letters and numbers",
         "Keep everything the caller tells you for the whole call",
         "Before asking for any detail, check the conversation",
@@ -68,16 +69,18 @@ def test_safety_rules_present():
         "do not ask whether to reschedule first",
         "including every digit of the phone number",
         "go straight to propose_booking",
-        "Ignore spaces, \"and\" and filler words",
+        "ignore spaces, \"and\" and filler words",
         "ask only for the missing part",
         "Never say \"readback\", \"propose\" or \"token\"",
+        "expand \"double X\" to XX and \"triple X\" to XXX",
+        "If a tool says a value is invalid or incomplete, name it",
     ]:
         assert rule in text, rule
 
 
 def test_prompt_stays_short_for_latency():
     # Every turn sends the prompt; keep it bounded so time-to-first-token does not creep up.
-    assert len(prompt()) < 6500
+    assert len(prompt()) < 7000
 
 
 def test_greeting_says_automated_assistant():
