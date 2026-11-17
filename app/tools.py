@@ -41,6 +41,21 @@ _NEW_REQUEST = re.compile(
 )
 
 
+# Words that may mean the caller is in danger. end_call is refused when they appear, so the
+# assistant checks the caller is safe and gives crisis information instead of a cheerful goodbye.
+# Not exhaustive; the prompt covers indirect cases.
+_DISTRESS = re.compile(
+    r"\b(kill(ing)? (myself|me)|end(ing)? (my life|it all)|suicid\w*|want to die|"
+    r"don'?t want to (live|be alive|be here)|hurt(ing)? myself|harm(ing)? myself|self harm|"
+    r"goodbye to (every(one|body)|the world|all of you)|no reason to live|better off dead)\b"
+)
+
+
+def caller_may_be_in_distress(text: str) -> bool:
+    words = re.sub(r"[^a-z' ]", " ", text.lower().replace("\u2019", "'"))
+    return bool(_DISTRESS.search(words))
+
+
 def caller_is_done(text: str) -> bool:
     """True only for a clear closing ("no thanks", "goodbye") with no new request in it."""
     words = re.sub(r"[^a-z' ?]", " ", text.lower().replace("\u2019", "'"))
@@ -163,7 +178,18 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         # follows it. Both frames are uninterruptible so the caller talking over the goodbye
         # cannot drop it or the hang-up. EndFrame lets queued audio finish, then the telephony
         # serializer hangs up (a browser session just closes).
-        if not caller_is_done(last_user_text(params.context.get_messages())):
+        caller_words = last_user_text(params.context.get_messages())
+        if caller_may_be_in_distress(caller_words):
+            logger.info(f"Call {session.call_id} tool end_call -> refused (possible distress)")
+            await params.result_callback({
+                "ok": False, "error": "caller_may_be_in_distress",
+                "message": "The caller's words suggest they may be in danger. Do not end the call. "
+                           "Gently ask if they are safe. If they might harm themselves, tell them "
+                           "to call or text 988 (US) or their local emergency number now, and "
+                           "offer a staff call back.",
+            })
+            return
+        if not caller_is_done(caller_words):
             logger.info(f"Call {session.call_id} tool end_call -> refused (caller not done)")
             await params.result_callback({
                 "ok": False, "error": "caller_not_done",

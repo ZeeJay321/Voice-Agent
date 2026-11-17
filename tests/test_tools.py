@@ -239,3 +239,37 @@ def test_last_user_text_joins_split_messages():
         {"role": "tool", "content": "{}", "tool_call_id": "x"},
     ]
     assert last_user_text(messages) == "No. Bye bye. I hate you."
+
+
+@pytest.mark.parametrize("text", [
+    "No. Just goodbye. Goodbye to the people who loved me. Goodbye to everybody.",
+    "I want to end it all, bye", "I don't want to live anymore. Goodbye.",
+    "Thanks, I'm going to kill myself. Bye.",
+])
+def test_end_call_refused_when_caller_may_be_in_distress(tools, text):
+    queued, calls = [], []
+
+    class FakeWorker:
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    @dataclass
+    class EndCallParams:
+        function_name: str = "end_call"
+        arguments: dict = field(default_factory=dict)
+        pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+        context: object = None
+
+        async def result_callback(self, result, properties=None):
+            calls.append((result, properties))
+
+    asyncio.run(tools["end_call"].handler(EndCallParams(context=FakeContext(text))))
+    assert calls[0][0]["error"] == "caller_may_be_in_distress"
+    assert "988" in calls[0][0]["message"]
+    assert queued == []
+
+
+@pytest.mark.parametrize("text", ["No thanks, goodbye.", "Please end the call.", "That's all, bye."])
+def test_ordinary_goodbyes_are_not_distress(text):
+    from app.tools import caller_may_be_in_distress
+    assert not caller_may_be_in_distress(text)
