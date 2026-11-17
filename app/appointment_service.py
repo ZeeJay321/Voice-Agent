@@ -104,6 +104,30 @@ def normalize_phone(raw: str | None) -> str:
     return "+" + digits
 
 
+def _collapse_repeats(name_key: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", name_key)
+
+
+def _edit_distance(a: str, b: str) -> int:
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
+
+
+def names_match(given: str, stored_key: str) -> bool:
+    """Name check for verification, tolerant of speech-to-text spelling.
+
+    Doubled letters are ignored ("Jilani" = "Jillani") and one other letter may differ. This is
+    safe only because the confirmation code and phone number must already match exactly.
+    """
+    a, b = _collapse_repeats(db.normalize_name(given)), _collapse_repeats(stored_key)
+    return _edit_distance(a, b) <= 1
+
+
 def spoken_phone(e164: str) -> str:
     """'+923338460980' -> 'plus 9 2 3 3 3 8 4 6 0 9 8 0': every digit, so the caller can catch
     any mistake in the read-back (the last four alone hide errors in the rest)."""
@@ -508,12 +532,13 @@ class AppointmentService:
                     "I can arrange for a staff member to call you back."
                 )
             generic = IdentityFailed("I couldn't verify those details. Please check them and try again.")
+            # Code and phone must match exactly; the name only approximately (names_match).
             row = conn.execute(
-                "SELECT a.id FROM appointments a JOIN patients p ON p.id = a.patient_id "
-                "WHERE a.confirmation_code = ? AND p.name_key = ? AND p.phone = ?",
-                (code, db.normalize_name(patient_name), phone_e164),
+                "SELECT a.id, p.name_key FROM appointments a JOIN patients p ON p.id = a.patient_id "
+                "WHERE a.confirmation_code = ? AND p.phone = ?",
+                (code, phone_e164),
             ).fetchone()
-            if row is None:
+            if row is None or not names_match(patient_name, row["name_key"]):
                 raise generic
             appt = self._appointment(conn, row["id"])
             return {"appointment_id": appt["id"], **self._appointment_details(appt)}, appt["id"]

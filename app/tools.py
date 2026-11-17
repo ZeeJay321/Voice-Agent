@@ -46,17 +46,31 @@ def caller_is_done(text: str) -> bool:
     return bool(_CLOSING.search(words)) and not _NEW_REQUEST.search(words)
 
 
-def last_user_text(messages: list) -> str:
-    """Text of the most recent user message in an LLM context ("" if none)."""
-    for message in reversed(messages):
-        if isinstance(message, dict) and message.get("role") == "user":
-            content = message.get("content")
-            if isinstance(content, str):
-                return content
-            if isinstance(content, list):
-                return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
-            return ""
+def _message_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
     return ""
+
+
+def last_user_text(messages: list) -> str:
+    """Everything the caller said since the assistant last spoke ("" if nothing).
+
+    One utterance can arrive as several user messages ("No." then "Bye bye."), so all user
+    messages after the last assistant text are joined. Tool calls and results are skipped.
+    """
+    parts = []
+    for message in reversed(messages):
+        if not isinstance(message, dict):
+            continue
+        role = message.get("role")
+        if role == "user":
+            parts.append(_message_text(message))
+        elif role == "assistant" and _message_text(message):
+            break
+    return " ".join(reversed(parts))
 
 _ISO_START = {
     "type": "string",

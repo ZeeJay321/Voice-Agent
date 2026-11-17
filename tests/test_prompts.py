@@ -68,6 +68,7 @@ def test_safety_rules_present():
         "do not ask whether to reschedule first",
         "including every digit of the phone number",
         "go straight to propose_booking",
+        "Ignore spaces, \"and\" and filler words",
     ]:
         assert rule in text, rule
 

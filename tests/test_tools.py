@@ -220,3 +220,21 @@ def test_end_call_speaks_goodbye_then_ends_without_running_the_llm(tools):
     assert [type(f) for f in queued] == [TTSSpeakFrame, EndFrame]
     assert queued[0].text == GOODBYE
     assert queued[0].interruptible is False
+
+
+def test_last_user_text_joins_split_messages():
+    from app.tools import caller_is_done, last_user_text
+
+    messages = [
+        {"role": "assistant", "content": "Is there anything else I can help you with?"},
+        {"role": "user", "content": "No. Bye bye."},
+        {"role": "user", "content": "I hate you."},
+    ]
+    assert last_user_text(messages) == "No. Bye bye. I hate you."
+    assert caller_is_done(last_user_text(messages))
+    # Tool calls and results between the caller's words and the check are skipped.
+    messages += [
+        {"role": "assistant", "tool_calls": [{"id": "x", "function": {"name": "end_call"}}]},
+        {"role": "tool", "content": "{}", "tool_call_id": "x"},
+    ]
+    assert last_user_text(messages) == "No. Bye bye. I hate you."

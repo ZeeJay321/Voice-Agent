@@ -69,3 +69,23 @@ def test_phone_normalization():
     assert normalize_phone("0092 333 8460980") == "+923338460980"
     with pytest.raises(InvalidInput, match="country code"):
         normalize_phone("0336 9372514")
+
+
+@pytest.mark.parametrize("name", [
+    "Jane Testpatient", "jane test-patient", "Jane Testpattient", "Jane Testpatiant", "Jayne Testpatient",
+])
+def test_name_tolerates_speech_spelling(service, name):
+    assert service.verify_identity(CALL_A, SEEDED_CODE, name, SEEDED_PHONE)["status"] == "booked"
+
+
+@pytest.mark.parametrize("name", ["John Smith", "Jane", "Joan Testpatent", "Marcus Example"])
+def test_name_still_must_be_close(service, name):
+    with pytest.raises(IdentityFailed):
+        service.verify_identity(CALL_A, SEEDED_CODE, name, SEEDED_PHONE)
+
+
+def test_names_match_doubled_letters():
+    from app.appointment_service import names_match
+    assert names_match("Zain Jilani", "zain jillani")
+    assert names_match("Zain Jillani", "zain jilani")
+    assert not names_match("Zain Khan", "zain jillani")
