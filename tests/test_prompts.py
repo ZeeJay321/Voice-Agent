@@ -85,6 +85,7 @@ def test_safety_rules_present():
         "including every digit of the phone number",
         "go straight to propose_booking",
         "never convert them yourself",
+        "never ask to repeat one just to be sure",
         "ask only for the missing part",
         "Never say \"readback\", \"propose\" or \"token\"",
         "If a tool says a value is invalid or incomplete, name it",
