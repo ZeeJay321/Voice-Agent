@@ -14,6 +14,7 @@ import sys
 import uuid
 from pathlib import Path
 
+import aiohttp
 from loguru import logger
 
 from pipecat.audio.filters.rnnoise_filter import RNNoiseFilter
@@ -138,10 +139,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
 
     stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
 
+    # One HTTP session per call for ElevenLabs, closed when the call ends.
+    http_session = aiohttp.ClientSession() if TTS_PROVIDER == "elevenlabs" else None
     tts = create_tts_service(
         TTS_PROVIDER,
         elevenlabs_api_key=os.getenv("ELEVENLABS_API_KEY"),
         elevenlabs_voice_id=os.getenv("ELEVENLABS_VOICE_ID"),
+        http_session=http_session,
     )
 
     # Built per call so the prompt carries today's date in the clinic's timezone.
@@ -221,7 +225,11 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             EndFrame(),
         ])
 
-    await runner.run()
+    try:
+        await runner.run()
+    finally:
+        if http_session is not None:
+            await http_session.close()
 
 
 async def bot(runner_args: RunnerArguments):

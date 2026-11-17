@@ -128,6 +128,15 @@ def names_match(given: str, stored_key: str) -> bool:
     return _edit_distance(a, b) <= 1
 
 
+def phones_match(given: str, stored: str) -> bool:
+    """E.164 numbers equal, or equal once a trunk 0 typed after the country code is dropped
+    ("+92 0333..." for "+92 333..."). The country code is 1-3 digits, so the 0 is at index 2-4."""
+    if given == stored:
+        return True
+    return any(given[i] == "0" and given[:i] + given[i + 1:] == stored for i in (2, 3, 4)
+               if i < len(given))
+
+
 def spoken_phone(e164: str) -> str:
     """'+923338460980' -> 'plus 9 2 3 3 3 8 4 6 0 9 8 0': every digit, so the caller can catch
     any mistake in the read-back (the last four alone hide errors in the rest)."""
@@ -352,6 +361,7 @@ class AppointmentService:
         return {
             "confirmation_code": appt["confirmation_code"],
             "doctor": appt["doctor_name"],
+            "doctor_id": appt["doctor_id"],  # for check_availability when rescheduling
             "specialty": appt["specialty"],
             "start": appt["start_at"],
             "spoken": spoken_datetime(datetime.fromisoformat(appt["start_at"])),
@@ -532,13 +542,15 @@ class AppointmentService:
                     "I can arrange for a staff member to call you back."
                 )
             generic = IdentityFailed("I couldn't verify those details. Please check them and try again.")
-            # Code and phone must match exactly; the name only approximately (names_match).
+            # The code must match exactly; the phone allows a trunk 0 after the country code
+            # (phones_match) and the name small spelling differences (names_match).
             row = conn.execute(
-                "SELECT a.id, p.name_key FROM appointments a JOIN patients p ON p.id = a.patient_id "
-                "WHERE a.confirmation_code = ? AND p.phone = ?",
-                (code, phone_e164),
+                "SELECT a.id, p.name_key, p.phone FROM appointments a "
+                "JOIN patients p ON p.id = a.patient_id WHERE a.confirmation_code = ?",
+                (code,),
             ).fetchone()
-            if row is None or not names_match(patient_name, row["name_key"]):
+            if (row is None or not phones_match(phone_e164, row["phone"])
+                    or not names_match(patient_name, row["name_key"])):
                 raise generic
             appt = self._appointment(conn, row["id"])
             return {"appointment_id": appt["id"], **self._appointment_details(appt)}, appt["id"]

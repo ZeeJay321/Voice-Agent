@@ -153,6 +153,7 @@ class FakeContext:
 @pytest.mark.parametrize("text", [
     "No.", "No, thanks.", "Nope, that's all.", "That's it, thank you so much.", "Goodbye!",
     "No thank you, have a great day", "I’m good, bye",
+    "I hate you. Just put the phone down.", "Please hang up.", "End the call.",
 ])
 def test_caller_is_done_for_clear_closings(text):
     from app.tools import caller_is_done

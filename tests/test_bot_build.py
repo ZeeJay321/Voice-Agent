@@ -89,3 +89,21 @@ def test_unknown_log_level_fails_at_startup(tmp_path, monkeypatch):
 
 def test_log_level_defaults_to_info(bot):
     assert bot.LOG_LEVEL == "INFO"
+
+
+def test_elevenlabs_uses_http_service_with_a_session():
+    import asyncio
+
+    import aiohttp
+    from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
+
+    from app.tts import create_tts_service
+
+    async def build():
+        async with aiohttp.ClientSession() as session:
+            return create_tts_service("elevenlabs", elevenlabs_api_key="fake",
+                                      elevenlabs_voice_id="fake", http_session=session)
+
+    assert isinstance(asyncio.run(build()), ElevenLabsHttpTTSService)
+    with pytest.raises(ValueError, match="aiohttp session"):
+        create_tts_service("elevenlabs", elevenlabs_api_key="fake", elevenlabs_voice_id="fake")

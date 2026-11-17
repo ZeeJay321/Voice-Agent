@@ -3,7 +3,12 @@
 ``TTS_PROVIDER`` picks the service: ``elevenlabs`` (default, cloud) or ``kokoro`` (local model).
 """
 
+from typing import TYPE_CHECKING
+
 from pipecat.services.tts_service import TTSService
+
+if TYPE_CHECKING:
+    import aiohttp
 
 TTS_PROVIDERS = ("elevenlabs", "kokoro")
 
@@ -27,6 +32,7 @@ def create_tts_service(
     *,
     elevenlabs_api_key: str | None = None,
     elevenlabs_voice_id: str | None = None,
+    http_session: "aiohttp.ClientSession | None" = None,
 ) -> TTSService:
     """Build the TTS service for ``provider``.
 
@@ -37,15 +43,21 @@ def create_tts_service(
     provider = validate_tts_provider(provider)
 
     if provider == "elevenlabs":
-        from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
+        # The HTTP service (one streamed request per sentence), not the WebSocket one: on the
+        # WebSocket, ElevenLabs sometimes sent a context's final message before its audio, and
+        # Pipecat 1.15 then dropped that reply's audio (silent turns after a tool call).
+        from pipecat.services.elevenlabs.tts import ElevenLabsHttpTTSService
 
         if not elevenlabs_api_key or not elevenlabs_voice_id:
             raise ValueError(
                 "TTS_PROVIDER=elevenlabs requires ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID"
             )
-        return ElevenLabsTTSService(
+        if http_session is None:
+            raise ValueError("TTS_PROVIDER=elevenlabs requires an aiohttp session")
+        return ElevenLabsHttpTTSService(
             api_key=elevenlabs_api_key,
-            settings=ElevenLabsTTSService.Settings(voice=elevenlabs_voice_id),
+            aiohttp_session=http_session,
+            settings=ElevenLabsHttpTTSService.Settings(voice=elevenlabs_voice_id),
         )
 
     from pipecat.services.kokoro.tts import KokoroTTSService

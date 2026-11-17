@@ -8,6 +8,7 @@ def test_successful_verification_returns_details(service):
     result = service.verify_identity(CALL_A, "k7r-t4m", "jane testpatient", "(555) 000-0001")
     assert result["confirmation_code"] == SEEDED_CODE
     assert result["doctor"] == "Dr. Elena Rivera" and result["status"] == "booked"
+    assert result["doctor_id"] == "dr-rivera"  # reschedule checks availability with it
     assert isinstance(result["appointment_id"], int)
 
 
@@ -89,3 +90,16 @@ def test_names_match_doubled_letters():
     assert names_match("Zain Jilani", "zain jillani")
     assert names_match("Zain Jillani", "zain jilani")
     assert not names_match("Zain Khan", "zain jillani")
+
+
+def test_phones_match_allows_trunk_zero_after_country_code():
+    from app.appointment_service import phones_match
+    assert phones_match("+9203338460980", "+923338460980")
+    assert phones_match("+15550000001", "+15550000001")
+    assert not phones_match("+923338460981", "+923338460980")
+    assert not phones_match("+9233384609800", "+923338460980")
+
+
+def test_verification_accepts_trunk_zero(service):
+    # Seeded phone +15550000001; "+1 0555..." is the same number with a stray trunk 0.
+    assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_NAME, "+1 0555 000 0001")["status"] == "booked"

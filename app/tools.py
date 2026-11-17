@@ -32,7 +32,8 @@ GOODBYE = "Thank you for calling. Have a great day. Goodbye."
 # and no sign of a new request. Unsure cases are refused, which only costs one more question.
 _CLOSING = re.compile(
     r"\b(no|nope|nah|nothing|that'?s (all|it)|that is (all|it)|all good|i'?m good|i am good|"
-    r"bye|goodbye|thank you|thanks|have a (good|great|nice) day|done)\b"
+    r"bye|goodbye|thank you|thanks|have a (good|great|nice) day|done|hang ?up|"
+    r"put the phone down|end (the|this) call|disconnect)\b"
 )
 _NEW_REQUEST = re.compile(
     r"\b(change|reschedul\w*|cancel\w*|book\w*|appointment|schedul\w*|another|also|question|"
