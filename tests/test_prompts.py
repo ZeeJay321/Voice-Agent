@@ -66,6 +66,7 @@ def test_safety_rules_present():
         "the spelled letters win over how it sounded",
         "check and offer them; do not ask which time",
         "do not ask whether to reschedule first",
+        "including every digit of the phone number",
     ]:
         assert rule in text, rule
 

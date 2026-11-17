@@ -104,6 +104,12 @@ def normalize_phone(raw: str | None) -> str:
     return "+" + digits
 
 
+def spoken_phone(e164: str) -> str:
+    """'+923338460980' -> 'plus 9 2 3 3 3 8 4 6 0 9 8 0': every digit, so the caller can catch
+    any mistake in the read-back (the last four alone hide errors in the rest)."""
+    return "plus " + " ".join(e164.lstrip("+"))
+
+
 def normalize_code(raw: str | None) -> str:
     return re.sub(r"[^A-Z0-9]", "", (raw or "").upper())
 
@@ -537,7 +543,7 @@ class AppointmentService:
             args = {"doctor_id": doctor["id"], "start": dt.isoformat(timespec="minutes"),
                     "patient_name": name, "phone": normalize_phone(phone)}
             readback = (f"{doctor['name']}, {spoken_datetime(dt)}, for {name}, "
-                        f"phone number ending in {args['phone'][-4:]}")
+                        f"phone number {spoken_phone(args['phone'])}")
             done = self._completed_token(conn, call_id, "book", args)
             if done:  # an LLM retry of a booking that already succeeded in this call
                 return {"token": done, "readback": readback, "already_completed": True}, None
