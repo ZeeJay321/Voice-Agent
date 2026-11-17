@@ -58,13 +58,21 @@ def test_safety_rules_present():
         "International numbers with a country code",
         "If a number starts with 0 or is not a 10-digit US number, ask for the country code",
         "Confirmation numbers are always six letters and numbers",
+        "Keep everything the caller tells you for the whole call",
+        "Before asking for any detail, check the conversation",
+        "If the caller corrects something, use the correction from then on",
+        "Answer only what the caller asked",
+        "They never mean the caller wants to hang up",
+        "the spelled letters win over how it sounded",
+        "check and offer them; do not ask which time",
+        "do not ask whether to reschedule first",
     ]:
         assert rule in text, rule
 
 
 def test_prompt_stays_short_for_latency():
     # Every turn sends the prompt; keep it bounded so time-to-first-token does not creep up.
-    assert len(prompt()) < 6000
+    assert len(prompt()) < 6500
 
 
 def test_greeting_says_automated_assistant():

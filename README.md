@@ -146,6 +146,7 @@ Open `http://localhost:7860/client`, click **Connect** and allow the microphone.
 - On macOS, enable **Docker Desktop → Settings → Resources → Network → Enable host networking** once. WebRTC audio uses random UDP ports that `-p` cannot map.
 - Browser sessions have no 10-minute cap (that setting is telephony-only); the 5-minute idle timeout still applies. Each session gets a `local-...` call id.
 - A warning that `on_session_timeout` is not registered is expected in this mode.
+- Incoming audio passes through RNNoise noise suppression, and voice detection is stricter than Pipecat's defaults, so background noise is less likely to interrupt the bot. Headphones still help: without them the laptop microphone can pick up the bot's own voice.
 
 ## Tests
 

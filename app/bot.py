@@ -16,7 +16,9 @@ from pathlib import Path
 
 from loguru import logger
 
+from pipecat.audio.filters.rnnoise_filter import RNNoiseFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.audio.vad.vad_analyzer import VADParams
 from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
@@ -69,12 +71,20 @@ APPOINTMENTS = AppointmentService(DATA_DIR / DB_FILENAME)
 # Hard cap on call length; the idle timeout (from the runner) still applies as well.
 MAX_CALL_SECONDS = 600
 
+# Stricter than Pipecat's defaults (0.7 / 0.2 s / 0.6) so background voices, TV or typing are
+# less likely to count as the caller speaking and cut the bot off. Very quiet speakers may need
+# to speak up; barge-in takes ~0.1 s longer.
+VAD_PARAMS = VADParams(confidence=0.8, start_secs=0.3, min_volume=0.7)
+
 
 def telephony_params() -> FastAPIWebsocketParams:
     return FastAPIWebsocketParams(
         audio_in_enabled=True,
         audio_out_enabled=True,
         session_timeout=MAX_CALL_SECONDS,
+        # RNNoise removes steady background noise before VAD and speech-to-text hear it.
+        # A new filter per call: it keeps per-stream state.
+        audio_in_filter=RNNoiseFilter(),
     )
 
 
@@ -87,7 +97,9 @@ def telephony_params() -> FastAPIWebsocketParams:
 transport_params = {
     "telnyx": telephony_params,
     "twilio": telephony_params,
-    "webrtc": lambda: TransportParams(audio_in_enabled=True, audio_out_enabled=True),
+    "webrtc": lambda: TransportParams(
+        audio_in_enabled=True, audio_out_enabled=True, audio_in_filter=RNNoiseFilter()
+    ),
 }
 
 
@@ -135,18 +147,29 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     # Built per call so the prompt carries today's date in the clinic's timezone.
     llm = create_llm(build_system_prompt(APPOINTMENTS.clinic, APPOINTMENTS.now()))
 
+    # At most one filler per caller turn: the model often chains tools (find doctor, then
+    # check availability), and each batch would otherwise say "Let me check that." again.
+    filler_played = False
+
     @llm.event_handler("on_function_calls_started")
     async def on_function_calls_started(service, function_calls):
+        nonlocal filler_played
         filler = filler_for([f.function_name for f in function_calls])
-        if filler:
+        if filler and not filler_played:
+            filler_played = True
             await tts.queue_frame(TTSSpeakFrame(filler))
 
     session = CallSession(call_id=call_id)
     context = LLMContext(tools=build_tools(APPOINTMENTS, session))
     user_aggregator, assistant_aggregator = LLMContextAggregatorPair(
         context,
-        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()),
+        user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(params=VAD_PARAMS)),
     )
+
+    @user_aggregator.event_handler("on_user_turn_started")
+    async def on_user_turn_started(aggregator, strategy):
+        nonlocal filler_played
+        filler_played = False
 
     pipeline = Pipeline(
         [

@@ -34,6 +34,11 @@ def test_bot_module_starts_with_database(bot, tmp_path):
     assert bot.MAX_CALL_SECONDS == 600
     for provider in ("telnyx", "twilio"):
         assert bot.transport_params[provider]().session_timeout == 600
+    for provider in ("telnyx", "twilio", "webrtc"):
+        params = bot.transport_params[provider]()
+        assert params.audio_in_filter is not None
+        # A fresh filter per call, never shared between streams.
+        assert bot.transport_params[provider]().audio_in_filter is not params.audio_in_filter
 
 
 def test_llm_settings_unchanged_and_tools_convert(bot):

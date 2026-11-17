@@ -12,6 +12,7 @@ Safety rules enforced here (the service enforces the rest):
 """
 
 import asyncio
+import re
 from dataclasses import dataclass
 
 from loguru import logger
@@ -25,6 +26,37 @@ from app.appointment_service import AppointmentError, AppointmentService
 WRITE_TOOLS = frozenset({"book_appointment", "reschedule_appointment", "cancel_appointment"})
 END_CALL_TOOL = "end_call"
 GOODBYE = "Thank you for calling. Have a great day. Goodbye."
+
+# end_call is checked in code against the caller's last words: the model has ended calls after
+# "yes", "stop" and "I would like to change an appointment". A closing phrase must be present
+# and no sign of a new request. Unsure cases are refused, which only costs one more question.
+_CLOSING = re.compile(
+    r"\b(no|nope|nah|nothing|that'?s (all|it)|that is (all|it)|all good|i'?m good|i am good|"
+    r"bye|goodbye|thank you|thanks|have a (good|great|nice) day|done)\b"
+)
+_NEW_REQUEST = re.compile(
+    r"\b(change|reschedul\w*|cancel\w*|book\w*|appointment|schedul\w*|another|also|question|"
+    r"would like|want|need to|help me|can you|could you|how|what|when|where|which|but)\b|\?"
+)
+
+
+def caller_is_done(text: str) -> bool:
+    """True only for a clear closing ("no thanks", "goodbye") with no new request in it."""
+    words = re.sub(r"[^a-z' ?]", " ", text.lower().replace("\u2019", "'"))
+    return bool(_CLOSING.search(words)) and not _NEW_REQUEST.search(words)
+
+
+def last_user_text(messages: list) -> str:
+    """Text of the most recent user message in an LLM context ("" if none)."""
+    for message in reversed(messages):
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = message.get("content")
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+            return ""
+    return ""
 
 _ISO_START = {
     "type": "string",
@@ -62,6 +94,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             logger.error(f"Tool {params.function_name} failed: {type(e).__name__}")
             reply = {"ok": False, "error": "internal_error",
                      "message": "Sorry, something went wrong on my side."}
+        # Tool name and outcome only: arguments can contain names and phone numbers.
+        logger.info(f"Call {session.call_id} tool {params.function_name} -> "
+                    f"{'ok' if reply.get('ok') else reply.get('error')}")
         await params.result_callback(reply)
 
     def arg(params: FunctionCallParams, name: str):
@@ -113,6 +148,14 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         # follows it. Both frames are uninterruptible so the caller talking over the goodbye
         # cannot drop it or the hang-up. EndFrame lets queued audio finish, then the telephony
         # serializer hangs up (a browser session just closes).
+        if not caller_is_done(last_user_text(params.context.get_messages())):
+            logger.info(f"Call {session.call_id} tool end_call -> refused (caller not done)")
+            await params.result_callback({
+                "ok": False, "error": "caller_not_done",
+                "message": "The caller has not clearly said they are finished. Do not end the "
+                           "call. Help with what they just said, or ask what else they need.",
+            })
+            return
         logger.info(f"Call {session.call_id} ended by the assistant")
         await params.result_callback({"ok": True},
                                      properties=FunctionCallResultProperties(run_llm=False))
@@ -256,8 +299,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         FunctionSchema(
             name=END_CALL_TOOL,
             description="Say goodbye and hang up. Use only when the caller clearly says no to "
-                        "needing anything else, or says goodbye. Never after a \"yes\" or a new "
-                        "question. The goodbye is spoken for you.",
+                        "needing anything else, or says goodbye. Never after a \"yes\", \"stop\", "
+                        "\"wait\" or a new request. The goodbye is spoken for you. Refused if the "
+                        "caller's last words are not a clear goodbye.",
             properties={},
             required=[],
             handler=end_call,

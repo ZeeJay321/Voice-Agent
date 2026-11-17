@@ -139,6 +139,60 @@ def test_unexpected_error_is_generic(tools, service, monkeypatch):
                       "message": "Sorry, something went wrong on my side."}
 
 
+class FakeContext:
+    def __init__(self, last_user: str):
+        self._messages = [
+            {"role": "assistant", "content": "Is there anything else I can help you with?"},
+            {"role": "user", "content": last_user},
+        ]
+
+    def get_messages(self):
+        return self._messages
+
+
+@pytest.mark.parametrize("text", [
+    "No.", "No, thanks.", "Nope, that's all.", "That's it, thank you so much.", "Goodbye!",
+    "No thank you, have a great day", "I’m good, bye",
+])
+def test_caller_is_done_for_clear_closings(text):
+    from app.tools import caller_is_done
+    assert caller_is_done(text), text
+
+
+@pytest.mark.parametrize("text", [
+    "Yes.", "Stop.", "Wait.", "Hold on", "I would like to change an appointment.",
+    "No, but can you tell me your hours?", "Thanks. Also, I need to cancel.",
+    "What time do you open?", "", "Hmm",
+])
+def test_caller_is_not_done_otherwise(text):
+    from app.tools import caller_is_done
+    assert not caller_is_done(text), text
+
+
+def test_end_call_refused_when_caller_is_not_done(tools):
+    queued, calls = [], []
+
+    class FakeWorker:
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    @dataclass
+    class EndCallParams:
+        function_name: str = "end_call"
+        arguments: dict = field(default_factory=dict)
+        pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+        context: object = None
+
+        async def result_callback(self, result, properties=None):
+            calls.append((result, properties))
+
+    ctx = FakeContext("I would like to change an appointment.")
+    asyncio.run(tools["end_call"].handler(EndCallParams(context=ctx)))
+    assert calls[0][0]["ok"] is False and calls[0][0]["error"] == "caller_not_done"
+    assert calls[0][1] is None  # the LLM runs again and keeps helping
+    assert queued == []  # no goodbye, no hang-up
+
+
 def test_end_call_speaks_goodbye_then_ends_without_running_the_llm(tools):
     from pipecat.frames.frames import EndFrame, TTSSpeakFrame
 
@@ -155,11 +209,12 @@ def test_end_call_speaks_goodbye_then_ends_without_running_the_llm(tools):
         function_name: str = "end_call"
         arguments: dict = field(default_factory=dict)
         pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+        context: object = None
 
         async def result_callback(self, result, properties=None):
             calls.append((result, properties))
 
-    asyncio.run(tools["end_call"].handler(EndCallParams()))
+    asyncio.run(tools["end_call"].handler(EndCallParams(context=FakeContext("No, thanks. Bye!"))))
     assert calls[0][0] == {"ok": True}
     assert calls[0][1].run_llm is False
     assert [type(f) for f in queued] == [TTSSpeakFrame, EndFrame]

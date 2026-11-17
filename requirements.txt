@@ -1,3 +1,3 @@
 # Runtime dependencies. Pinned: do not upgrade Pipecat without review.
 # Install only the extra for the LLM provider in use (LLM_PROVIDER, default openai).
-pipecat-ai[openai,deepgram,elevenlabs,kokoro,silero,runner,webrtc,websocket]==1.15.0
+pipecat-ai[openai,deepgram,elevenlabs,kokoro,rnnoise,silero,runner,webrtc,websocket]==1.15.0
