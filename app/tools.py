@@ -47,7 +47,9 @@ _NEW_REQUEST = re.compile(
 _DISTRESS = re.compile(
     r"\b(kill(ing)? (myself|me)|end(ing)? (my life|it all)|suicid\w*|want to die|"
     r"don'?t want to (live|be alive|be here)|hurt(ing)? myself|harm(ing)? myself|self harm|"
-    r"goodbye to (every(one|body)|the world|all of you)|no reason to live|better off dead)\b"
+    r"goodbye to (every(one|body)|the world|all of you)|no reason to live|better off dead|"
+    r"hate (myself|my life)|i'?m (worthless|a burden|useless)|can'?t go on|"
+    r"can'?t (take|do) (it|this) any ?more|no point (in )?(living|going on|anything))\b"
 )
 
 
@@ -152,7 +154,7 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             return result
 
         await run(params, service.verify_identity, arg(params, "confirmation_code"),
-                  arg(params, "patient_name"), arg(params, "phone"), on_success=keep_id)
+                  arg(params, "phone"), on_success=keep_id)
 
     def with_note(result: dict) -> dict:
         return result if result.get("already_completed") else {**result, "next_step": _CONFIRM_NOTE}
@@ -280,16 +282,15 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         FunctionSchema(
             name="get_appointment",
             description="Verify the caller and look up their appointment. Needs the confirmation "
-                        "number, the patient's name and the phone number on file. Required before "
-                        "sharing details, rescheduling or cancelling. Call only after the caller "
-                        "has given all three; never call it with missing values.",
+                        "number and the phone number on file; the patient's name comes back in "
+                        "the result. Required before sharing details, rescheduling or cancelling. "
+                        "Call only after the caller has given both; never call it with missing values.",
             properties={
                 "confirmation_code": {"type": "string",
                                       "description": "Confirmation number, letters and digits."},
-                "patient_name": {"type": "string", "description": "Patient's first and last name."},
                 "phone": _PHONE,
             },
-            required=["confirmation_code", "patient_name", "phone"],
+            required=["confirmation_code", "phone"],
             handler=get_appointment,
         ),
         FunctionSchema(

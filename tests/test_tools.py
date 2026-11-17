@@ -7,7 +7,7 @@ import pytest
 
 from app import db
 from app.tools import WRITE_TOOLS, CallSession, build_tools
-from tests.conftest import CALL_A, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE
+from tests.conftest import CALL_A, SEEDED_CODE, SEEDED_PHONE
 
 
 @dataclass
@@ -96,21 +96,20 @@ def test_reschedule_and_cancel_blocked_before_verification(tools, session):
 
 def test_verification_sets_session_and_hides_internal_id(tools, session):
     result = call(tools, "get_appointment", confirmation_code=SEEDED_CODE,
-                  patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
+                  phone=SEEDED_PHONE)
     assert result["ok"] and "appointment_id" not in result
     assert isinstance(session.verified_appointment_id, int)
 
 
 def test_failed_verification_clears_session(tools, session):
-    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
-    failed = call(tools, "get_appointment", confirmation_code="AAAAAA", patient_name=SEEDED_NAME,
-                  phone=SEEDED_PHONE)
+    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, phone=SEEDED_PHONE)
+    failed = call(tools, "get_appointment", confirmation_code="AAAAAA", phone=SEEDED_PHONE)
     assert failed["error"] == "verification_failed"
     assert session.verified_appointment_id is None
 
 
 def test_cancel_flow_uses_session_appointment(tools, service, db_path):
-    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, patient_name=SEEDED_NAME, phone=SEEDED_PHONE)
+    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, phone=SEEDED_PHONE)
     proposal = call(tools, "propose_cancellation")
     assert proposal["ok"]
     result = call(tools, "cancel_appointment", token=proposal["token"])
@@ -244,7 +243,8 @@ def test_last_user_text_joins_split_messages():
 @pytest.mark.parametrize("text", [
     "No. Just goodbye. Goodbye to the people who loved me. Goodbye to everybody.",
     "I want to end it all, bye", "I don't want to live anymore. Goodbye.",
-    "Thanks, I'm going to kill myself. Bye.",
+    "Thanks, I'm going to kill myself. Bye.", "No. Thank you so much. Bye bye. Hate myself.",
+    "No, I hate my life. Bye.", "I can't take it anymore, goodbye.", "No. I'm worthless. Bye.",
 ])
 def test_end_call_refused_when_caller_may_be_in_distress(tools, text):
     queued, calls = [], []
@@ -269,7 +269,8 @@ def test_end_call_refused_when_caller_may_be_in_distress(tools, text):
     assert queued == []
 
 
-@pytest.mark.parametrize("text", ["No thanks, goodbye.", "Please end the call.", "That's all, bye."])
+@pytest.mark.parametrize("text", ["No thanks, goodbye.", "Please end the call.", "That's all, bye.",
+                                  "I hate waiting on hold. Bye.", "No, I can't make it. Bye."])
 def test_ordinary_goodbyes_are_not_distress(text):
     from app.tools import caller_may_be_in_distress
     assert not caller_may_be_in_distress(text)

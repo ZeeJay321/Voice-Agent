@@ -10,6 +10,7 @@ Configuration is read from environment variables supplied by the process entrypo
 """
 
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -20,7 +21,8 @@ from loguru import logger
 from pipecat.audio.filters.rnnoise_filter import RNNoiseFilter
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.audio.vad.vad_analyzer import VADParams
-from pipecat.frames.frames import EndFrame, TTSSpeakFrame
+from pipecat.frames.frames import EndFrame, TranscriptionFrame, TTSSpeakFrame
+from pipecat.observers.base_observer import BaseObserver, FramePushed
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -38,7 +40,7 @@ from pipecat.workers.runner import WorkerRunner
 
 from app.appointment_service import AppointmentService
 from app.db import DB_FILENAME
-from app.prompts import build_system_prompt, greeting
+from app.prompts import build_system_prompt, greeting_parts
 from app.tools import END_CALL_TOOL, WRITE_TOOLS, CallSession, build_tools
 from app.tts import create_tts_service, validate_tts_provider
 
@@ -131,6 +133,28 @@ def filler_for(function_names: list[str]) -> str | None:
     return "Let me check that."
 
 
+
+_NUMBER_WORDS = re.compile(
+    r"\b(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple|plus)\b|\d")
+
+
+def transcript_shape(text: str) -> str:
+    """Word and number counts only, so logs show whether digits were heard without
+    containing what the caller said."""
+    return f"words={len(text.split())} numbers={len(_NUMBER_WORDS.findall(text.lower()))}"
+
+
+class TranscriptShapeLogger(BaseObserver):
+    """Logs the shape of each final speech-to-text result, to tell a transcript the
+    speech service never sent apart from one the pipeline lost."""
+
+    def __init__(self):
+        super().__init__(observe_every_push=False)
+
+    async def on_push_frame(self, data: FramePushed):
+        if isinstance(data.frame, TranscriptionFrame):
+            logger.debug(f"STT final: {transcript_shape(data.frame.text)}")
+
 async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     # Provider call id (Telnyx call_control_id or Twilio CallSid), parsed by create_transport.
     call_data = runner_args.call_data
@@ -195,6 +219,7 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
         ),
         idle_timeout_secs=runner_args.pipeline_idle_timeout_secs,
         processor_unusable_policy=ProcessorUnusablePolicy.END,
+        observers=[TranscriptShapeLogger()],
     )
 
     runner = WorkerRunner(handle_sigint=runner_args.handle_sigint)
@@ -203,12 +228,13 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     @transport.event_handler("on_client_connected")
     async def on_client_connected(transport, client):
         logger.info("Client connected")
-        # Spoken directly (no LLM round trip, so it starts sooner) and uninterruptible, so
-        # background noise or a caller saying "hello?" cannot cut it off. It is still added to
-        # the context, and anything the caller says meanwhile is answered right after it.
-        hello = TTSSpeakFrame(greeting(APPOINTMENTS.clinic["name"]))
+        # Spoken directly (no LLM round trip, so it starts sooner). The automated-assistant
+        # disclosure is uninterruptible so it always plays; the question after it stops if the
+        # caller starts talking. Both are added to the context as heard.
+        disclosure, question = greeting_parts(APPOINTMENTS.clinic["name"])
+        hello = TTSSpeakFrame(disclosure)
         hello.interruptible = False
-        await worker.queue_frames([hello])
+        await worker.queue_frames([hello, TTSSpeakFrame(question)])
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(transport, client):

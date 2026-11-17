@@ -107,3 +107,10 @@ def test_elevenlabs_uses_http_service_with_a_session():
     assert isinstance(asyncio.run(build()), ElevenLabsHttpTTSService)
     with pytest.raises(ValueError, match="aiohttp session"):
         create_tts_service("elevenlabs", elevenlabs_api_key="fake", elevenlabs_voice_id="fake")
+
+
+def test_transcript_shape_never_contains_words():
+    from app.bot import transcript_shape
+    shape = transcript_shape("My number is plus nine two triple three 846")
+    assert shape == "words=9 numbers=8"
+    assert "nine" not in shape and "846" not in shape

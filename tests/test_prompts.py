@@ -1,7 +1,7 @@
 from datetime import date, datetime
 
 from app.db import load_seed
-from app.prompts import CALENDAR_DAYS, build_system_prompt, calendar_lines, greeting
+from app.prompts import CALENDAR_DAYS, build_system_prompt, calendar_lines, greeting, greeting_parts
 
 CLINIC = load_seed()["clinic"]
 NOW = datetime(2026, 11, 13, 10, 5)  # Friday
@@ -52,7 +52,9 @@ def test_safety_rules_present():
         "Never call end_call while a request is still in progress",
         "If there is nothing else, you can just say goodbye.",
         "Join them into one answer and reply only once",
-        "Do not call get_appointment until you have all three",
+        "Do not call get_appointment until you have both",
+        "Do not ask for their name",
+        "greet them by the patient_name in the result",
         "Call end_call only if the caller clearly says no",
         "means they want more help",
         "offer the earliest times returned",
@@ -65,7 +67,9 @@ def test_safety_rules_present():
         "gently ask if they are safe before anything else",
         "988 (US)",
         "do not verify again",
-        "Never say you will do something and then stop",
+        "say nothing before it; speak only after its result",
+        "say you did not catch it, and ask once more. Never argue",
+        "offer a new time with the same doctor",
         "Confirmation numbers are always six letters and numbers",
         "Keep everything the caller tells you for the whole call",
         "Before asking for any detail, check the conversation",
@@ -94,3 +98,8 @@ def test_prompt_stays_short_for_latency():
 def test_greeting_says_automated_assistant():
     text = greeting(CLINIC["name"])
     assert "automated assistant" in text and CLINIC["name"] in text
+
+
+def test_greeting_disclosure_comes_first():
+    disclosure, question = greeting_parts(CLINIC["name"])
+    assert "automated assistant" in disclosure and "?" in question

@@ -51,5 +51,5 @@ def book(service, call_id, doctor_id, start, name="Alex Fakename", phone="555-01
     return proposal, service.book_appointment(call_id, proposal["token"], doctor_id, start)
 
 
-def verified_id(service, call_id=CALL_A, code=SEEDED_CODE, name=SEEDED_NAME, phone=SEEDED_PHONE):
-    return service.verify_identity(call_id, code, name, phone)["appointment_id"]
+def verified_id(service, call_id=CALL_A, code=SEEDED_CODE, phone=SEEDED_PHONE):
+    return service.verify_identity(call_id, code, phone)["appointment_id"]

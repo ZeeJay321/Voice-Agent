@@ -36,7 +36,7 @@ The prompt describes these rules, but the code and database enforce them whateve
   - The token is 6 characters, valid for 5 minutes, single use, and bound to the call, the operation and the exact details.
   - `book_appointment`, `reschedule_appointment` and `cancel_appointment` refuse any missing, expired, reused-for-other-details or other-call token.
   - No tool has a "confirmed" flag.
-- **Identity before access.** The confirmation number, patient name and phone number on file must all match.
+- **Identity before access.** The confirmation number and the phone number on file must both match. The caller is not asked for their name; it comes back from the database after verification.
   - Any mismatch gets the same generic answer, so it never reveals which field was wrong.
   - Three failures lock verification for the rest of the call.
   - Caller ID is not trusted.
@@ -236,8 +236,8 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
 > **Caller:** I need to move my appointment.
 > **Agent:** Sure. What's your confirmation number?
 > **Caller:** K 7 R T 4 M.
-> **Agent:** And the patient's full name and the phone number on file?
-> **Caller:** Jane Testpatient, 555 000 0001.
+> **Agent:** And the phone number on file?
+> **Caller:** 555 000 0001.
 > **Agent:** Thanks, Jane. You're seeing Dr. Elena Rivera on Friday, November 20 at 9 AM. When would you like instead?
 > **Caller:** Wednesday the 18th, same time.
 > **Agent:** I can move your appointment with Dr. Elena Rivera from Friday, November 20 at 9 AM to Wednesday, November 18 at 9 AM. Shall I go ahead?
@@ -263,7 +263,7 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
 - **Synthetic data only.** It isn't connected to a real EHR, practice-management or calendar system.
 - **No real transfer.** `transfer_to_staff` only records a call-back request. Nobody is notified automatically.
 - **SQLite single writer.** Writes are serialized. That's fine for a handful of concurrent calls on one container, but not for horizontal scaling.
-- **Identity depends on speech recognition.** A misheard name or number fails verification. There is no spelling or alternative verification flow.
+- **Identity depends on speech recognition.** A misheard code or phone number fails verification. There is no spelling or alternative verification flow.
 - **No production HIPAA controls.**
   - no signed BAAs with vendors
   - no encryption at rest beyond the host's

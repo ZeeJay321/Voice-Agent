@@ -104,30 +104,6 @@ def normalize_phone(raw: str | None) -> str:
     return "+" + digits
 
 
-def _collapse_repeats(name_key: str) -> str:
-    return re.sub(r"(.)\1+", r"\1", name_key)
-
-
-def _edit_distance(a: str, b: str) -> int:
-    previous = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        current = [i]
-        for j, cb in enumerate(b, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
-        previous = current
-    return previous[-1]
-
-
-def names_match(given: str, stored_key: str) -> bool:
-    """Name check for verification, tolerant of speech-to-text spelling.
-
-    Doubled letters are ignored ("Jilani" = "Jillani") and one other letter may differ. This is
-    safe only because the confirmation code and phone number must already match exactly.
-    """
-    a, b = _collapse_repeats(db.normalize_name(given)), _collapse_repeats(stored_key)
-    return _edit_distance(a, b) <= 1
-
-
 def phones_match(given: str, stored: str) -> bool:
     """E.164 numbers equal, or equal once a trunk 0 typed after the country code is dropped
     ("+92 0333..." for "+92 333..."). The country code is 1-3 digits, so the 0 is at index 2-4."""
@@ -339,8 +315,9 @@ class AppointmentService:
 
     def _appointment(self, conn, appointment_id: int | None) -> sqlite3.Row:
         row = conn.execute(
-            "SELECT a.*, d.name AS doctor_name, d.specialty FROM appointments a "
-            "JOIN doctors d ON d.id = a.doctor_id WHERE a.id = ?",
+            "SELECT a.*, d.name AS doctor_name, d.specialty, p.full_name AS patient_name "
+            "FROM appointments a JOIN doctors d ON d.id = a.doctor_id "
+            "JOIN patients p ON p.id = a.patient_id WHERE a.id = ?",
             (appointment_id,),
         ).fetchone()
         if row is None:
@@ -360,6 +337,7 @@ class AppointmentService:
     def _appointment_details(self, appt: sqlite3.Row) -> dict:
         return {
             "confirmation_code": appt["confirmation_code"],
+            "patient_name": appt["patient_name"],
             "doctor": appt["doctor_name"],
             "doctor_id": appt["doctor_id"],  # for check_availability when rescheduling
             "specialty": appt["specialty"],
@@ -518,15 +496,18 @@ class AppointmentService:
         return self._run(call_id, "get_clinic_info", run)
 
     def verify_identity(self, call_id: str, confirmation_code: str | None,
-                        patient_name: str | None, phone: str | None) -> dict:
-        """Check confirmation code + name + phone on file. Returns details incl. appointment_id.
+                        phone: str | None) -> dict:
+        """Check confirmation code + phone on file. Returns details incl. appointment_id.
+
+        The code is unique and the phone must also match, so the caller's name is not asked
+        for: it comes back from the database (patient_name) instead of from speech-to-text.
 
         Any mismatch gives the same generic error. After MAX_IDENTITY_ATTEMPTS failures in a
         call, every further attempt is refused. Failures are counted from the append-only
         audit log, so they cannot be reset.
         """
         def run(conn):
-            _require(confirmation_code=confirmation_code, patient_name=patient_name, phone=phone)
+            _require(confirmation_code=confirmation_code, phone=phone)
             # Format errors are not identity failures: they are checked first, reported
             # specifically, and not counted toward the lockout.
             code = validate_code_format(confirmation_code)
@@ -542,15 +523,13 @@ class AppointmentService:
                     "I can arrange for a staff member to call you back."
                 )
             generic = IdentityFailed("I couldn't verify those details. Please check them and try again.")
-            # The code must match exactly; the phone allows a trunk 0 after the country code
-            # (phones_match) and the name small spelling differences (names_match).
+            # The code must match exactly; the phone allows a trunk 0 after the country code.
             row = conn.execute(
-                "SELECT a.id, p.name_key, p.phone FROM appointments a "
+                "SELECT a.id, p.phone FROM appointments a "
                 "JOIN patients p ON p.id = a.patient_id WHERE a.confirmation_code = ?",
                 (code,),
             ).fetchone()
-            if (row is None or not phones_match(phone_e164, row["phone"])
-                    or not names_match(patient_name, row["name_key"])):
+            if row is None or not phones_match(phone_e164, row["phone"]):
                 raise generic
             appt = self._appointment(conn, row["id"])
             return {"appointment_id": appt["id"], **self._appointment_details(appt)}, appt["id"]

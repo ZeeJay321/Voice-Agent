@@ -79,7 +79,7 @@ def test_lookup_after_cancel_and_no_further_changes(service):
     proposal = service.propose_cancellation(CALL_A, appt_id)
     service.cancel_appointment(CALL_A, proposal["token"], appt_id)
 
-    details = service.verify_identity(CALL_B, "K7RT4M", "Jane Testpatient", "+15550000001")
+    details = service.verify_identity(CALL_B, "K7RT4M", "+15550000001")
     assert details["status"] == "cancelled"
     with pytest.raises(InvalidInput, match="already cancelled"):
         service.propose_reschedule(CALL_B, appt_id, "2026-11-18T09:00")
@@ -87,7 +87,7 @@ def test_lookup_after_cancel_and_no_further_changes(service):
 
 def test_cancelled_slot_can_be_booked_again(service):
     appt_id = verified_id(service)
-    details = service.verify_identity(CALL_A, "K7RT4M", "Jane Testpatient", "+15550000001")
+    details = service.verify_identity(CALL_A, "K7RT4M", "+15550000001")
     proposal = service.propose_cancellation(CALL_A, appt_id)
     service.cancel_appointment(CALL_A, proposal["token"], appt_id)
     day, hhmm = details["start"].split("T")

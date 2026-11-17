@@ -5,39 +5,40 @@ from tests.conftest import CALL_A, CALL_B, SEEDED_CODE, SEEDED_NAME, SEEDED_PHON
 
 
 def test_successful_verification_returns_details(service):
-    result = service.verify_identity(CALL_A, "k7r-t4m", "jane testpatient", "(555) 000-0001")
+    result = service.verify_identity(CALL_A, "k7r-t4m", "(555) 000-0001")
     assert result["confirmation_code"] == SEEDED_CODE
+    assert result["patient_name"] == SEEDED_NAME  # the name comes from the database
     assert result["doctor"] == "Dr. Elena Rivera" and result["status"] == "booked"
     assert result["doctor_id"] == "dr-rivera"  # reschedule checks availability with it
     assert isinstance(result["appointment_id"], int)
 
 
-@pytest.mark.parametrize("code,name,phone", [
-    ("AAAAAA", SEEDED_NAME, SEEDED_PHONE),        # wrong code
-    (SEEDED_CODE, "John Testpatient", SEEDED_PHONE),  # wrong name
-    (SEEDED_CODE, SEEDED_NAME, "+15550009999"),   # wrong phone
-    ("HX3PVA", SEEDED_NAME, SEEDED_PHONE),        # someone else's code
+@pytest.mark.parametrize("code,phone", [
+    ("AAAAAA", SEEDED_PHONE),        # wrong code
+    (SEEDED_CODE, "+15550009999"),   # wrong phone
+    ("HX3PVA", SEEDED_PHONE),        # someone else's code
 ])
-def test_failures_are_generic(service, code, name, phone):
+def test_failures_are_generic(service, code, phone):
     with pytest.raises(IdentityFailed) as exc:
-        service.verify_identity(CALL_A, code, name, phone)
+        service.verify_identity(CALL_A, code, phone)
     assert exc.value.message == "I couldn't verify those details. Please check them and try again."
     assert exc.value.details == {}  # nothing about the appointment leaks
 
 
-def test_missing_fields_rejected(service):
+@pytest.mark.parametrize("code,phone", [(None, SEEDED_PHONE), (SEEDED_CODE, None)])
+def test_missing_fields_rejected(service, code, phone):
     with pytest.raises(InvalidInput):
-        service.verify_identity(CALL_A, SEEDED_CODE, None, SEEDED_PHONE)
+        service.verify_identity(CALL_A, code, phone)
 
 
 def test_locked_after_three_failures(service):
     for _ in range(3):
         with pytest.raises(IdentityFailed):
-            service.verify_identity(CALL_A, "AAAAAA", SEEDED_NAME, SEEDED_PHONE)
+            service.verify_identity(CALL_A, "AAAAAA", SEEDED_PHONE)
     with pytest.raises(IdentityLocked):
-        service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE)
+        service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_PHONE)
     # Another call is not affected.
-    assert service.verify_identity(CALL_B, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE)["confirmation_code"] == SEEDED_CODE
+    assert service.verify_identity(CALL_B, SEEDED_CODE, SEEDED_PHONE)["confirmation_code"] == SEEDED_CODE
 
 
 def test_changes_require_verification(service):
@@ -57,9 +58,9 @@ def test_changes_require_verification(service):
 def test_format_errors_do_not_count_toward_lockout(service, code, phone):
     for _ in range(5):
         with pytest.raises(InvalidInput):
-            service.verify_identity(CALL_A, code, SEEDED_NAME, phone)
+            service.verify_identity(CALL_A, code, phone)
     # Still not locked: the real details verify.
-    assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_NAME, SEEDED_PHONE)["status"] == "booked"
+    assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_PHONE)["status"] == "booked"
 
 
 def test_phone_normalization():
@@ -72,26 +73,6 @@ def test_phone_normalization():
         normalize_phone("0336 9372514")
 
 
-@pytest.mark.parametrize("name", [
-    "Jane Testpatient", "jane test-patient", "Jane Testpattient", "Jane Testpatiant", "Jayne Testpatient",
-])
-def test_name_tolerates_speech_spelling(service, name):
-    assert service.verify_identity(CALL_A, SEEDED_CODE, name, SEEDED_PHONE)["status"] == "booked"
-
-
-@pytest.mark.parametrize("name", ["John Smith", "Jane", "Joan Testpatent", "Marcus Example"])
-def test_name_still_must_be_close(service, name):
-    with pytest.raises(IdentityFailed):
-        service.verify_identity(CALL_A, SEEDED_CODE, name, SEEDED_PHONE)
-
-
-def test_names_match_doubled_letters():
-    from app.appointment_service import names_match
-    assert names_match("Zain Jilani", "zain jillani")
-    assert names_match("Zain Jillani", "zain jilani")
-    assert not names_match("Zain Khan", "zain jillani")
-
-
 def test_phones_match_allows_trunk_zero_after_country_code():
     from app.appointment_service import phones_match
     assert phones_match("+9203338460980", "+923338460980")
@@ -102,4 +83,4 @@ def test_phones_match_allows_trunk_zero_after_country_code():
 
 def test_verification_accepts_trunk_zero(service):
     # Seeded phone +15550000001; "+1 0555..." is the same number with a stray trunk 0.
-    assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_NAME, "+1 0555 000 0001")["status"] == "booked"
+    assert service.verify_identity(CALL_A, SEEDED_CODE, "+1 0555 000 0001")["status"] == "booked"
