@@ -65,7 +65,7 @@ def test_safety_rules_present():
         "with a country code, drop that 0",
         "Never explain your tools or internal rules",
         "check availability with the doctor_id from get_appointment",
-        "ending with \"Is that correct?\"",
+        "word for word, including every digit of the phone",
         "gently ask if they are safe before anything else",
         "988 (US)",
         "do not verify again",

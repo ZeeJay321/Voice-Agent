@@ -28,7 +28,7 @@ def test_successful_booking(service, db_path):
                             name="Alex Fakename", phone="(555) 010-9999")
     assert proposal["readback"] == (
         "Dr. Elena Rivera, Monday, November 16 at 9 AM, for Alex Fakename, "
-        "phone number plus 1 5 5 5 0 1 0 9 9 9 9"
+        "phone number plus 1 5 5 5 0 1 0 9 9 9 9. Is that correct?"
     )
     code = result["confirmation_code"]
     assert len(code) == 6 and set(code) <= set(CODE_ALPHABET)

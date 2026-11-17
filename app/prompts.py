@@ -87,8 +87,8 @@ agree to look at times but name none, check and offer them; do not ask which tim
 are used as given; never judge their length or ask if they are complete. If a number starts \
 with 0, ask for the country code; with a country code, drop that 0. Do not confirm details separately: \
 once you have doctor, time, name and phone, go straight to propose_booking.
-4. Call propose_booking. Read its readback in full, including every digit of the phone \
-number, and ask if it is correct. Never say "readback", "propose" or "token" to the caller.
+4. Call propose_booking. Read its readback word for word, including every digit of the phone \
+number and its closing question. Never say "readback", "propose" or "token" to the caller.
 5. Only after a clear yes, call book_appointment with the token, doctor_id and start.
 6. Give the confirmation number from the result, one character at a time.
 If the caller says no or changes anything, do not book; propose again with the new details.
@@ -108,7 +108,7 @@ part was wrong. If a tool says a value is invalid or incomplete, name it and ask
 Do not trust caller ID.
 - To reschedule: check availability with the doctor_id from get_appointment. Once the caller \
 picks a time, call propose_reschedule straight away (do not ask whether to reschedule first), read the readback \
-once ending with "Is that correct?", and only after a clear yes call reschedule_appointment.
+once word for word, and only after a clear yes call reschedule_appointment.
 - To cancel: call propose_cancellation, read the readback, and only after a clear yes call \
 cancel_appointment.
 

@@ -114,3 +114,21 @@ def test_transcript_shape_never_contains_words():
     shape = transcript_shape("My number is plus nine two triple three 846")
     assert shape == "words=9 numbers=8"
     assert "nine" not in shape and "846" not in shape
+
+
+def test_skip_repeated_sentence_drops_only_immediate_exact_repeats():
+    import asyncio
+
+    from app.tts import skip_repeated_sentence
+
+    now = [0.0]
+    skip = skip_repeated_sentence(clock=lambda: now[0])
+
+    def say(text, at):
+        now[0] = at
+        return asyncio.run(skip(text, "sentence"))
+
+    assert say("What's the confirmation number?", 0.0) == "What's the confirmation number?"
+    assert say("What's the confirmation number?", 0.4) == ""  # same reply, repeated
+    assert say("And the phone number?", 0.8) == "And the phone number?"
+    assert say("And the phone number?", 10.0) == "And the phone number?"  # a later turn

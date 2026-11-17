@@ -27,6 +27,8 @@ CODE_LENGTH = 6
 TOKEN_TTL = timedelta(minutes=5)
 MAX_IDENTITY_ATTEMPTS = 3
 MAX_SLOTS_OFFERED = 3
+# Ends every read-back, so the caller is always asked before a write.
+CONFIRM_QUESTION = "Is that correct?"
 
 
 class AppointmentError(Exception):
@@ -608,7 +610,7 @@ class AppointmentService:
             args = {"doctor_id": doctor["id"], "start": dt.isoformat(timespec="minutes"),
                     "patient_name": name, "phone": normalize_phone(phone)}
             readback = (f"{doctor['name']}, {spoken_datetime(dt)}, for {name}, "
-                        f"phone number {spoken_phone(args['phone'])}")
+                        f"phone number {spoken_phone(args['phone'])}. {CONFIRM_QUESTION}")
             done = self._completed_token(conn, call_id, "book", args)
             if done:  # an LLM retry of a booking that already succeeded in this call
                 return {"token": done, "readback": readback, "already_completed": True}, None
@@ -685,7 +687,8 @@ class AppointmentService:
                                       alternatives=self._alternatives(conn, appt["doctor_id"], dt))
             token = self._issue_token(conn, call_id, "reschedule", args, appt["id"])
             old = spoken_datetime(datetime.fromisoformat(appt["start_at"]))
-            readback = f"move your appointment with {appt['doctor_name']} from {old} to {spoken_datetime(dt)}"
+            readback = (f"I'll move your appointment with {appt['doctor_name']} from {old} to "
+                        f"{spoken_datetime(dt)}. {CONFIRM_QUESTION}")
             return {"token": token, "readback": readback}, appt["id"]
 
         return self._run(call_id, "propose_reschedule", run)
@@ -731,7 +734,8 @@ class AppointmentService:
             token = self._issue_token(conn, call_id, "cancel", {"appointment_id": appt["id"]}, appt["id"])
             when = spoken_datetime(datetime.fromisoformat(appt["start_at"]))
             return {"token": token,
-                    "readback": f"cancel your appointment with {appt['doctor_name']} on {when}"}, appt["id"]
+                    "readback": f"I'll cancel your appointment with {appt['doctor_name']} on {when}. "
+                                f"{CONFIRM_QUESTION}"}, appt["id"]
 
         return self._run(call_id, "propose_cancellation", run)
 

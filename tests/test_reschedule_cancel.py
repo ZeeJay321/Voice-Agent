@@ -17,6 +17,7 @@ def test_reschedule_moves_slot_atomically(service, db_path):
     old_start = appointment(db_path, appt_id)["start_at"]
     proposal = service.propose_reschedule(CALL_A, appt_id, "2026-11-18T09:00")
     assert "to Wednesday, November 18 at 9 AM" in proposal["readback"]
+    assert proposal["readback"].endswith("Is that correct?")
     assert appointment(db_path, appt_id)["start_at"] == old_start  # proposal does not write
 
     result = service.reschedule_appointment(CALL_A, proposal["token"], appt_id, "2026-11-18T09:00")
@@ -65,7 +66,8 @@ def test_cancel_requires_token_and_confirms(service, db_path):
     assert appointment(db_path, appt_id)["status"] == "booked"
 
     proposal = service.propose_cancellation(CALL_A, appt_id)
-    assert proposal["readback"].startswith("cancel your appointment with Dr. Elena Rivera on ")
+    assert proposal["readback"].startswith("I'll cancel your appointment with Dr. Elena Rivera on ")
+    assert proposal["readback"].endswith("Is that correct?")
     result = service.cancel_appointment(CALL_A, proposal["token"], appt_id)
 
     assert result["cancelled"] is True

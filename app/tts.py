@@ -3,6 +3,7 @@
 ``TTS_PROVIDER`` picks the service: ``elevenlabs`` (default, cloud) or ``kokoro`` (local model).
 """
 
+import time
 from typing import TYPE_CHECKING
 
 from pipecat.services.tts_service import TTSService
@@ -25,6 +26,30 @@ def validate_tts_provider(value: str) -> str:
             f"Unknown TTS_PROVIDER {value!r}. Expected one of: {', '.join(TTS_PROVIDERS)}"
         )
     return provider
+
+
+REPEAT_WINDOW_SECS = 3.0
+
+
+def skip_repeated_sentence(clock=time.monotonic):
+    """A TTS text transform that drops a sentence identical to the one sent just before it.
+
+    The model occasionally writes the same sentence twice in one reply ("What's the code?
+    What's the code?"). Sentences of one reply reach the TTS within moments of each other, so
+    an exact repeat inside REPEAT_WINDOW_SECS is skipped; a deliberate repeat in a later turn
+    comes after the caller has spoken and still plays. The context keeps the text as written.
+    """
+    last = {"text": "", "at": float("-inf")}
+
+    async def transform(text: str, text_type: str) -> str:
+        key = " ".join(text.lower().split())
+        now = clock()
+        repeated = bool(key) and key == last["text"] and now - last["at"] < REPEAT_WINDOW_SECS
+        if key:
+            last["text"], last["at"] = key, now
+        return "" if repeated else text
+
+    return transform
 
 
 def create_tts_service(
@@ -58,8 +83,10 @@ def create_tts_service(
             api_key=elevenlabs_api_key,
             aiohttp_session=http_session,
             settings=ElevenLabsHttpTTSService.Settings(voice=elevenlabs_voice_id),
+            text_transforms=[("*", skip_repeated_sentence())],
         )
 
     from pipecat.services.kokoro.tts import KokoroTTSService
 
-    return KokoroTTSService(settings=KokoroTTSService.Settings(voice=KOKORO_VOICE))
+    return KokoroTTSService(settings=KokoroTTSService.Settings(voice=KOKORO_VOICE),
+                            text_transforms=[("*", skip_repeated_sentence())])
