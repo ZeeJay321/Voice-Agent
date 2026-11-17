@@ -26,6 +26,12 @@ from app.appointment_service import AppointmentError, AppointmentService
 WRITE_TOOLS = frozenset({"book_appointment", "reschedule_appointment", "cancel_appointment"})
 END_CALL_TOOL = "end_call"
 GOODBYE = "Thank you for calling. Have a great day. Goodbye."
+# Used instead when the caller said anything suggesting self-harm earlier in the call.
+SAFE_GOODBYE = ("Please call 911 or 988 right now. You don't have to go through this alone. "
+                "Goodbye.")
+# Used when the caller mentioned feeling low (but nothing suggesting danger).
+GENTLE_GOODBYE = ("Take care of yourself. If you ever want to talk to someone, you can call or "
+                  "text 988. Goodbye.")
 
 # end_call is checked in code against the caller's last words: the model has ended calls after
 # "yes", "stop" and "I would like to change an appointment". A closing phrase must be present
@@ -51,6 +57,21 @@ _DISTRESS = re.compile(
     r"hate (myself|my life)|i'?m (worthless|a burden|useless)|can'?t go on|"
     r"can'?t (take|do) (it|this) any ?more|no point (in )?(living|going on|anything))\b"
 )
+
+
+# Milder: sadness or low mood, not danger. The call is not ended until the bot has
+# responded kindly once.
+_LOW_MOOD = re.compile(
+    r"\b(feel(ing)? (a (bit|little) |really |so |very |kind of |pretty )?"
+    r"(down|sad|low|depressed|lonely|alone|hopeless|anxious|upset|awful|terrible|miserable)|"
+    r"i'?m (so |really |very |a bit )?(sad|depressed|lonely|struggling|not (ok|okay|doing well))|"
+    r"not doing (well|great|good)|having a (hard|tough|rough) time)\b"
+)
+
+
+def caller_sounds_low(text: str) -> bool:
+    words = re.sub(r"[^a-z' ]", " ", text.lower().replace("\u2019", "'"))
+    return bool(_LOW_MOOD.search(words))
 
 
 def caller_may_be_in_distress(text: str) -> bool:
@@ -89,6 +110,12 @@ def last_user_text(messages: list) -> str:
         elif role == "assistant" and _message_text(message):
             break
     return " ".join(reversed(parts))
+
+
+def any_user_text(messages: list) -> str:
+    """Everything the caller said in the whole call."""
+    return " ".join(_message_text(m) for m in messages
+                    if isinstance(m, dict) and m.get("role") == "user")
 
 _ISO_START = {
     "type": "string",
@@ -191,6 +218,16 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
                            "offer a staff call back.",
             })
             return
+        if caller_sounds_low(caller_words):
+            logger.info(f"Call {session.call_id} tool end_call -> refused (caller sounds low)")
+            await params.result_callback({
+                "ok": False, "error": "caller_sounds_low",
+                "message": "The caller said they are feeling low. Do not end the call yet. "
+                           "Respond kindly, ask if they are okay, mention they can call or text "
+                           "988 any time to talk, and offer a staff call back. If they then say "
+                           "goodbye, call end_call.",
+            })
+            return
         if not caller_is_done(caller_words):
             logger.info(f"Call {session.call_id} tool end_call -> refused (caller not done)")
             await params.result_callback({
@@ -202,7 +239,14 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         logger.info(f"Call {session.call_id} ended by the assistant")
         await params.result_callback({"ok": True},
                                      properties=FunctionCallResultProperties(run_llm=False))
-        goodbye = TTSSpeakFrame(GOODBYE)
+        everything = any_user_text(params.context.get_messages())
+        if caller_may_be_in_distress(everything):
+            text = SAFE_GOODBYE
+        elif caller_sounds_low(everything):
+            text = GENTLE_GOODBYE
+        else:
+            text = GOODBYE
+        goodbye = TTSSpeakFrame(text)
         goodbye.interruptible = False
         await params.pipeline_worker.queue_frames([goodbye, EndFrame()])
 

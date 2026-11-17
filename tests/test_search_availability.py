@@ -97,3 +97,19 @@ def test_clinic_info_topics(service):
     assert "Example Avenue" in service.get_clinic_info(CALL_A, "location")["address"]
     assert "cancellation" in service.get_clinic_info(CALL_A, "policies")["policies"]
     assert "Cardiology" in service.get_clinic_info(CALL_A)["departments"]
+
+
+@pytest.mark.parametrize("words,specialty", [
+    ("general position", "Family Medicine"), ("GP", "Family Medicine"),
+    ("primary care", "Family Medicine"), ("heart doctor", "Cardiology"),
+    ("skin", "Dermatology"), ("bones", "Orthopedics"), ("kids doctor", "Pediatrics"),
+    ("children", "Pediatrics"), ("paediatrician", "Pediatrics"),
+])
+def test_search_understands_everyday_specialty_names(service, words, specialty):
+    doctors = service.search_doctors(CALL_A, specialty=words)["doctors"]
+    assert doctors and all(d["specialty"] == specialty for d in doctors)
+
+
+def test_alias_needs_whole_word():
+    from app.appointment_service import resolve_specialty
+    assert resolve_specialty("kidney") == "kidney"

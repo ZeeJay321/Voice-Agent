@@ -274,3 +274,77 @@ def test_end_call_refused_when_caller_may_be_in_distress(tools, text):
 def test_ordinary_goodbyes_are_not_distress(text):
     from app.tools import caller_may_be_in_distress
     assert not caller_may_be_in_distress(text)
+
+
+def test_goodbye_after_distress_points_to_help(tools):
+    from app.tools import SAFE_GOODBYE
+
+    queued = []
+
+    class FakeWorker:
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    @dataclass
+    class EndCallParams:
+        function_name: str = "end_call"
+        arguments: dict = field(default_factory=dict)
+        pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+        context: object = None
+
+        async def result_callback(self, result, properties=None):
+            pass
+
+    ctx = FakeContext("Okay. Thank you. Bye bye.")
+    ctx._messages[:0] = [{"role": "user", "content": "I hate myself. I'm going to kill myself."},
+                         {"role": "assistant", "content": "Please call 911 right now."}]
+    asyncio.run(tools["end_call"].handler(EndCallParams(context=ctx)))
+    assert queued[0].text == SAFE_GOODBYE and "988" in SAFE_GOODBYE
+
+
+def _run_end_call(tools, ctx):
+    queued, calls = [], []
+
+    class FakeWorker:
+        async def queue_frames(self, frames):
+            queued.extend(frames)
+
+    @dataclass
+    class EndCallParams:
+        function_name: str = "end_call"
+        arguments: dict = field(default_factory=dict)
+        pipeline_worker: FakeWorker = field(default_factory=FakeWorker)
+        context: object = None
+
+        async def result_callback(self, result, properties=None):
+            calls.append(result)
+
+    asyncio.run(tools["end_call"].handler(EndCallParams(context=ctx)))
+    return queued, calls
+
+
+@pytest.mark.parametrize("text", [
+    "No. I'm just feeling a bit down, and I'm sad.", "No thanks, I'm struggling. Bye.",
+    "No, I've been having a hard time. Goodbye.", "I'm not okay. Bye.",
+])
+def test_end_call_refused_once_when_caller_sounds_low(tools, text):
+    queued, calls = _run_end_call(tools, FakeContext(text))
+    assert calls[0]["error"] == "caller_sounds_low" and "988" in calls[0]["message"]
+    assert queued == []
+
+
+def test_goodbye_after_low_mood_is_gentle(tools):
+    from app.tools import GENTLE_GOODBYE
+
+    ctx = FakeContext("Okay, thank you. Bye.")
+    ctx._messages[:0] = [{"role": "user", "content": "I'm feeling a bit down."},
+                         {"role": "assistant", "content": "I'm sorry to hear that."}]
+    queued, calls = _run_end_call(tools, ctx)
+    assert calls[0] == {"ok": True} and queued[0].text == GENTLE_GOODBYE
+
+
+@pytest.mark.parametrize("text", ["No thanks, goodbye.", "No, I feel fine. Bye.",
+                                  "That's all, I'm good. Bye."])
+def test_ordinary_goodbyes_are_not_low_mood(text):
+    from app.tools import caller_sounds_low
+    assert not caller_sounds_low(text)

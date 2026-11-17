@@ -104,6 +104,26 @@ def normalize_phone(raw: str | None) -> str:
     return "+" + digits
 
 
+# Everyday names for each specialty, so "GP", "heart doctor" or a misheard "general
+# position" still find doctors. These name specialties; they are not guesses from symptoms.
+SPECIALTY_ALIASES = {
+    "Family Medicine": ("general", "gp", "physician", "primary", "family", "regular doctor"),
+    "Cardiology": ("heart",),
+    "Dermatology": ("skin",),
+    "Orthopedics": ("bone", "joint", "ortho"),
+    "Pediatrics": ("child", "kid", "baby", "paediatr"),
+}
+
+
+def resolve_specialty(text: str | None) -> str:
+    """Canonical specialty for an everyday name, or the text unchanged."""
+    words = (text or "").strip().lower()
+    for specialty, aliases in SPECIALTY_ALIASES.items():
+        if any(re.search(rf"\b{re.escape(a)}(s|ren|ician|ics?)?\b", words) for a in aliases):
+            return specialty
+    return text or ""
+
+
 def phones_match(given: str, stored: str) -> bool:
     """E.164 numbers equal, or equal once a trunk 0 typed after the country code is dropped
     ("+92 0333..." for "+92 333..."). The country code is 1-3 digits, so the 0 is at index 2-4."""
@@ -430,7 +450,7 @@ class AppointmentService:
             rows = conn.execute("SELECT * FROM doctors ORDER BY name").fetchall()
             name_key = re.sub(r"^(dr|doctor)\s+", "", db.normalize_name(name or ""))
             # First six letters tolerate word forms: "cardiologist" -> "cardio" matches Cardiology.
-            spec_key = (specialty or "").strip().lower()[:6]
+            spec_key = resolve_specialty(specialty).strip().lower()[:6]
             matches = [
                 {"doctor_id": r["id"], "name": r["name"], "specialty": r["specialty"],
                  "languages": json.loads(r["languages"])}
