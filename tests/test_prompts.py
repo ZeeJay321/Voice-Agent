@@ -69,6 +69,8 @@ def test_safety_rules_present():
         "including every digit of the phone number",
         "go straight to propose_booking",
         "Ignore spaces, \"and\" and filler words",
+        "ask only for the missing part",
+        "Never say \"readback\", \"propose\" or \"token\"",
     ]:
         assert rule in text, rule
 
