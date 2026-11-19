@@ -104,12 +104,22 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     return conn
 
 
+# Clinic settings the safety rules and phone validation depend on. crisis_line may be null.
+REQUIRED_CLINIC_KEYS = ("region", "default_country", "emergency_number", "crisis_line")
+
+
 def load_seed(data_dir: Path = DATA_FILES_DIR) -> dict:
-    """Read the committed synthetic seed files."""
-    return {
+    """Read the committed synthetic seed files; fail fast if clinic settings are missing."""
+    seed = {
         name: json.loads((data_dir / f"{name}.json").read_text())
         for name in ("clinic", "doctors", "schedules", "appointments")
     }
+    missing = [key for key in REQUIRED_CLINIC_KEYS if key not in seed["clinic"]]
+    if missing:
+        raise ValueError(f"clinic.json is missing: {', '.join(missing)}")
+    if not seed["clinic"]["emergency_number"]:
+        raise ValueError("clinic.json: emergency_number must be set")
+    return seed
 
 
 def normalize_name(name: str) -> str:

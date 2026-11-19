@@ -224,6 +224,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     async def on_user_turn_started(aggregator, strategy):
         nonlocal filler_played
         filler_played = False
+        session.user_turn_started()  # consent: the caller has spoken since the read-back
+
+    @assistant_aggregator.event_handler("on_assistant_turn_stopped")
+    async def on_assistant_turn_stopped(aggregator, message):
+        # Consent: a read-back counts only if it played to the end without an interruption.
+        session.assistant_turn_stopped(message.content, message.interrupted)
 
     pipeline = Pipeline(
         [

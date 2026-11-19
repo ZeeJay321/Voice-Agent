@@ -9,11 +9,16 @@ Safety rules enforced here (the service enforces the rest):
 - No tool has a "confirmed" flag. Writes need the token from the matching ``propose_*`` tool.
 - Write tools use ``cancel_on_interruption=False``: a caller talking over the bot never
   cancels a write that has started; Pipecat delivers the result on the next turn.
+- Consent: a write runs only with the latest proposal's token, after its read-back played
+  in full (not interrupted) and the caller has spoken since. The bot feeds these events in.
+- Errors: reads time out (Pipecat) and are retried once on an unexpected error; writes are
+  never retried. An uncertain write is reconciled from this call's own token, otherwise it is
+  reported as outcome_unknown. A tool that keeps failing is switched off for the call.
 """
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from loguru import logger
 from pipecat.adapters.llm.schemas.direct_function import tool_options
@@ -21,17 +26,44 @@ from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.frames.frames import EndFrame, FunctionCallResultProperties, TTSSpeakFrame
 from pipecat.services.llm_service import FunctionCallParams
 
-from app.appointment_service import AppointmentError, AppointmentService
+from app.appointment_service import (
+    CONFIRM_QUESTION,
+    AppointmentError,
+    AppointmentService,
+    normalize_code,
+)
 
 WRITE_TOOLS = frozenset({"book_appointment", "reschedule_appointment", "cancel_appointment"})
 END_CALL_TOOL = "end_call"
 GOODBYE = "Thank you for calling. Have a great day. Goodbye."
-# Used instead when the caller said anything suggesting self-harm earlier in the call.
-SAFE_GOODBYE = ("Please call 911 or 988 right now. You don't have to go through this alone. "
-                "Goodbye.")
-# Used when the caller mentioned feeling low (but nothing suggesting danger).
-GENTLE_GOODBYE = ("Take care of yourself. If you ever want to talk to someone, you can call or "
-                  "text 988. Goodbye.")
+
+READ_TIMEOUT_SECS = 8  # Pipecat cancels a read tool after this and lets the model respond
+# A write's thread cannot be cancelled, so after this the result is reconciled instead.
+# Longer than SQLite's 5 s busy timeout, so a write waiting on a lock still finishes first.
+WRITE_WAIT_SECS = 12
+MAX_TOOL_FAILURES = 2  # system failures (not "slot taken" etc.) before a tool is switched off
+
+
+def crisis_help(clinic: dict) -> str:
+    """Where to get urgent help, from the clinic settings (never a hardcoded country)."""
+    emergency = f"call {clinic['emergency_number']}"
+    if clinic.get("crisis_line"):
+        emergency += f" or call or text {clinic['crisis_line']}"
+    return f"{emergency} now. Outside {clinic['region']}, call your local emergency number"
+
+
+def safe_goodbye(clinic: dict) -> str:
+    """Used when the caller said anything suggesting self-harm earlier in the call."""
+    return (f"Please {crisis_help(clinic)}. You don't have to go through this alone. Goodbye.")
+
+
+def gentle_goodbye(clinic: dict) -> str:
+    """Used when the caller mentioned feeling low (but nothing suggesting danger)."""
+    if clinic.get("crisis_line"):
+        return ("Take care of yourself. If you ever want to talk to someone, you can call or "
+                f"text {clinic['crisis_line']}. Goodbye.")
+    return ("Take care of yourself. If you ever need urgent help, please contact your local "
+            "emergency services. Goodbye.")
 
 # end_call is checked in code against the caller's last words: the model has ended calls after
 # "yes", "stop" and "I would like to change an appointment". A closing phrase must be present
@@ -138,43 +170,135 @@ class CallSession:
     call_id: str
     verified_appointment_id: int | None = None
     low_mood_acknowledged: bool = False  # end_call refuses for low mood only once per call
+    # Consent: the token of the latest proposal, whether its read-back played in full, and
+    # how many caller turns had started by then. A write needs a turn after that.
+    pending_token: str | None = None
+    readback_heard: bool = False
+    user_turns: int = 0
+    heard_at_turn: int = 0
+    in_flight: int = 0  # tool calls running now; end_call waits for them
+    failures: dict = field(default_factory=dict)  # tool name -> system failures this call
+
+    def proposal_issued(self, token: str) -> None:
+        self.pending_token, self.readback_heard = token, False
+
+    def assistant_turn_stopped(self, content: str | None, interrupted: bool) -> None:
+        """The bot finished a turn. A read-back counts only if it played to its question."""
+        if (self.pending_token and not interrupted
+                and CONFIRM_QUESTION in (content or "")):
+            self.readback_heard, self.heard_at_turn = True, self.user_turns
+
+    def user_turn_started(self) -> None:
+        self.user_turns += 1
+
+    def consent_given(self, token: str | None) -> bool:
+        return (bool(token) and normalize_code(token) == self.pending_token
+                and self.readback_heard and self.user_turns > self.heard_at_turn)
 
 
 def build_tools(service: AppointmentService, session: CallSession) -> list[FunctionSchema]:
     """Create the tool schemas for one call, with handlers bound to that call's session."""
 
-    async def run(params: FunctionCallParams, fn, *args, on_success=None) -> None:
-        try:
-            result = await asyncio.to_thread(fn, session.call_id, *args)
-            if on_success is not None:
-                result = on_success(result)
-            reply = {"ok": True, **result}
-        except AppointmentError as e:
-            reply = e.as_result()
-        except Exception as e:  # never log arguments: they can contain names and phone numbers
-            logger.error(f"Tool {params.function_name} failed: {type(e).__name__}")
-            reply = {"ok": False, "error": "internal_error",
-                     "message": "Sorry, something went wrong on my side."}
+    clinic = service.clinic
+    unavailable = {"ok": False, "error": "tool_unavailable",
+                   "message": "The system is having difficulty. Offer a staff call back; do not "
+                              "try this again."}
+    failed = {"ok": False, "error": "internal_error",
+              "message": "The system is having difficulty. Offer a staff call back."}
+
+    async def reply_with(params: FunctionCallParams, reply: dict) -> None:
         # Tool name and outcome only: arguments can contain names and phone numbers.
         logger.info(f"Call {session.call_id} tool {params.function_name} -> "
                     f"{'ok' if reply.get('ok') else reply.get('error')}")
         await params.result_callback(reply)
 
+    def system_failure(name: str, error: Exception | str) -> None:
+        session.failures[name] = session.failures.get(name, 0) + 1
+        # The exception type only, never its text: it can contain names and phone numbers.
+        kind = error if isinstance(error, str) else type(error).__name__
+        logger.error(f"Call {session.call_id} tool {name} failed: {kind}")
+
+    async def run(params: FunctionCallParams, fn, *args, on_success=None) -> None:
+        """Run a read (or propose) tool: retried once on an unexpected error."""
+        name = params.function_name
+        if session.failures.get(name, 0) >= MAX_TOOL_FAILURES:
+            await reply_with(params, unavailable)
+            return
+        session.in_flight += 1
+        try:
+            for attempt in (1, 2):
+                try:
+                    result = await asyncio.to_thread(fn, session.call_id, *args)
+                    reply = {"ok": True, **(on_success(result) if on_success else result)}
+                    break
+                except AppointmentError as e:
+                    reply = e.as_result()
+                    break
+                except Exception as e:
+                    system_failure(name, e)
+                    reply = failed
+        finally:
+            session.in_flight -= 1
+        await reply_with(params, reply)
+
+    async def write(params: FunctionCallParams, operation: str, fn, *args) -> None:
+        """Run a write tool: consent checked first, never retried, uncertain outcomes reconciled."""
+        name, token = params.function_name, arg(params, "token")
+        session.in_flight += 1
+        try:
+            reply = await _write(name, operation, token, fn, args)
+        finally:
+            session.in_flight -= 1
+        if reply.get("ok"):
+            session.pending_token = None
+        await reply_with(params, reply)
+
+    async def _write(name, operation, token, fn, args) -> dict:
+        done = await asyncio.to_thread(service.reconcile, session.call_id, operation, token)
+        if done is not None:  # this exact write already happened in this call
+            return {"ok": True, **done}
+        if session.failures.get(name, 0) >= MAX_TOOL_FAILURES:
+            return unavailable
+        if not session.consent_given(token):
+            return {"ok": False, "error": "confirmation_required",
+                    "message": "Not done. Read the latest readback in full and get a clear yes "
+                               "from the caller first."}
+        task = asyncio.ensure_future(asyncio.to_thread(fn, session.call_id, token, *args))
+        # If the wait below gives up, the thread still finishes; collect its outcome quietly.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        try:
+            return {"ok": True, **await asyncio.wait_for(asyncio.shield(task), WRITE_WAIT_SECS)}
+        except AppointmentError as e:
+            return e.as_result()
+        except Exception as e:  # includes the wait timing out; the thread may still commit
+            system_failure(name, "timeout" if isinstance(e, TimeoutError) else e)
+        done = await asyncio.to_thread(service.reconcile, session.call_id, operation, token)
+        if done is not None:
+            return {"ok": True, **done}
+        return {"ok": False, "error": "outcome_unknown",
+                "message": "It is not certain this went through. Do not try again and do not say "
+                           "it is done. Tell the caller a staff member will confirm, and offer "
+                           "a call back."}
+
     def arg(params: FunctionCallParams, name: str):
         return params.arguments.get(name)
 
-    # ---- read tools (cancelled on interruption, the default) ----------------------------
+    # ---- read tools (cancelled on interruption, the default; timed out by Pipecat) ------
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def search_doctors(params: FunctionCallParams):
         await run(params, service.search_doctors, arg(params, "name"), arg(params, "specialty"))
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def check_availability(params: FunctionCallParams):
         await run(params, service.check_availability, arg(params, "doctor_id"),
                   arg(params, "date"), arg(params, "time"))
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def get_clinic_info(params: FunctionCallParams):
         await run(params, service.get_clinic_info, arg(params, "topic"))
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def get_appointment(params: FunctionCallParams):
         session.verified_appointment_id = None  # a new lookup replaces any earlier one
 
@@ -186,20 +310,27 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
                   arg(params, "phone"), on_success=keep_id)
 
     def with_note(result: dict) -> dict:
-        return result if result.get("already_completed") else {**result, "next_step": _CONFIRM_NOTE}
+        if result.get("already_completed"):
+            return result
+        session.proposal_issued(result["token"])
+        return {**result, "next_step": _CONFIRM_NOTE}
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def propose_booking(params: FunctionCallParams):
         await run(params, service.propose_booking, arg(params, "doctor_id"), arg(params, "start"),
                   arg(params, "patient_name"), arg(params, "phone"), on_success=with_note)
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def propose_reschedule(params: FunctionCallParams):
         await run(params, service.propose_reschedule, session.verified_appointment_id,
                   arg(params, "new_start"), on_success=with_note)
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def propose_cancellation(params: FunctionCallParams):
         await run(params, service.propose_cancellation, session.verified_appointment_id,
                   on_success=with_note)
 
+    @tool_options(timeout_secs=READ_TIMEOUT_SECS)
     async def transfer_to_staff(params: FunctionCallParams):
         await run(params, service.record_callback, arg(params, "name"), arg(params, "phone"),
                   arg(params, "reason"))
@@ -210,14 +341,22 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         # cannot drop it or the hang-up. EndFrame lets queued audio finish, then the telephony
         # serializer hangs up (a browser session just closes).
         caller_words = last_user_text(params.context.get_messages())
+        if session.in_flight > 0:
+            logger.info(f"Call {session.call_id} tool end_call -> refused (tool still running)")
+            await params.result_callback({
+                "ok": False, "error": "request_in_progress",
+                "message": "A request is still being processed. Do not end the call; wait for "
+                           "its result and tell the caller.",
+            })
+            return
         if caller_may_be_in_distress(caller_words):
             logger.info(f"Call {session.call_id} tool end_call -> refused (possible distress)")
             await params.result_callback({
                 "ok": False, "error": "caller_may_be_in_distress",
                 "message": "The caller's words suggest they may be in danger. Do not end the call. "
                            "Gently ask if they are safe. If they might harm themselves, tell them "
-                           "to call or text 988 (US) or their local emergency number now, and "
-                           "offer a staff call back.",
+                           f"to {crisis_help(clinic)}. A staff call back can be offered too, but "
+                           "never instead of emergency help.",
             })
             return
         if caller_sounds_low(caller_words) and not session.low_mood_acknowledged:
@@ -226,9 +365,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             await params.result_callback({
                 "ok": False, "error": "caller_sounds_low",
                 "message": "The caller said they are feeling low. Do not end the call yet. "
-                           "Respond kindly, ask if they are okay, mention they can call or text "
-                           "988 any time to talk, and offer a staff call back. If they then say "
-                           "goodbye, call end_call.",
+                           "Respond kindly, ask if they are okay, and say: "
+                           f"\"{gentle_goodbye(clinic).removesuffix(' Goodbye.')}\" Offer a "
+                           "staff call back. If they then say goodbye, call end_call.",
             })
             return
         if not caller_is_done(caller_words):
@@ -244,9 +383,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
                                      properties=FunctionCallResultProperties(run_llm=False))
         everything = any_user_text(params.context.get_messages())
         if caller_may_be_in_distress(everything):
-            text = SAFE_GOODBYE
+            text = safe_goodbye(clinic)
         elif caller_sounds_low(everything):
-            text = GENTLE_GOODBYE
+            text = gentle_goodbye(clinic)
         else:
             text = GOODBYE
         goodbye = TTSSpeakFrame(text)
@@ -257,18 +396,17 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
 
     @tool_options(cancel_on_interruption=False)
     async def book_appointment(params: FunctionCallParams):
-        await run(params, service.book_appointment, arg(params, "token"),
-                  arg(params, "doctor_id"), arg(params, "start"))
+        await write(params, "book", service.book_appointment,
+                    arg(params, "doctor_id"), arg(params, "start"))
 
     @tool_options(cancel_on_interruption=False)
     async def reschedule_appointment(params: FunctionCallParams):
-        await run(params, service.reschedule_appointment, arg(params, "token"),
-                  session.verified_appointment_id, arg(params, "new_start"))
+        await write(params, "reschedule", service.reschedule_appointment,
+                    session.verified_appointment_id, arg(params, "new_start"))
 
     @tool_options(cancel_on_interruption=False)
     async def cancel_appointment(params: FunctionCallParams):
-        await run(params, service.cancel_appointment, arg(params, "token"),
-                  session.verified_appointment_id)
+        await write(params, "cancel", service.cancel_appointment, session.verified_appointment_id)
 
     return [
         FunctionSchema(

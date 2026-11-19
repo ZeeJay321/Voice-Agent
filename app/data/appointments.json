@@ -2,21 +2,21 @@
   {
     "confirmation_code": "K7RT4M",
     "doctor_id": "dr-rivera",
-    "patient": {"full_name": "Jane Testpatient", "phone": "+15550000001"},
+    "patient": {"full_name": "Jane Testpatient", "phone": "+12015550101"},
     "days_from_today": 3,
     "time": "10:00"
   },
   {
     "confirmation_code": "HX3PVA",
     "doctor_id": "dr-patel",
-    "patient": {"full_name": "Marcus Example", "phone": "+15550000002"},
+    "patient": {"full_name": "Marcus Example", "phone": "+12015550102"},
     "days_from_today": 5,
     "time": "09:30"
   },
   {
     "confirmation_code": "WD4NCE",
     "doctor_id": "dr-lindqvist",
-    "patient": {"full_name": "Priya Sample", "phone": "+15550000003"},
+    "patient": {"full_name": "Priya Sample", "phone": "+12015550103"},
     "days_from_today": 7,
     "time": "08:30"
   }

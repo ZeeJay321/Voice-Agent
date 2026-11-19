@@ -14,7 +14,7 @@ CALL_B = "CA00000000000000000000000000000002"
 # Seeded synthetic patient (app/data/appointments.json).
 SEEDED_CODE = "K7RT4M"
 SEEDED_NAME = "Jane Testpatient"
-SEEDED_PHONE = "+15550000001"
+SEEDED_PHONE = "+12015550101"
 
 
 class FakeClock:
@@ -45,7 +45,7 @@ def service(db_path, clock) -> AppointmentService:
     return AppointmentService(db_path, clock=clock)
 
 
-def book(service, call_id, doctor_id, start, name="Alex Fakename", phone="555-010-9999"):
+def book(service, call_id, doctor_id, start, name="Alex Fakename", phone="201-555-0199"):
     """Propose then book; returns (proposal, result)."""
     proposal = service.propose_booking(call_id, doctor_id, start, name, phone)
     return proposal, service.book_appointment(call_id, proposal["token"], doctor_id, start)

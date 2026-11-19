@@ -1,6 +1,10 @@
 {
   "name": "Maple Grove Family Clinic",
   "timezone": "America/New_York",
+  "region": "the United States",
+  "default_country": "US",
+  "emergency_number": "911",
+  "crisis_line": "988",
   "phone": "+1 555 010 4477",
   "address": "200 Example Avenue, Suite 3, Springfield",
   "location_notes": "Free parking behind the building. The entrance is on Birch Street.",

@@ -5,7 +5,7 @@ from tests.conftest import CALL_A, CALL_B, SEEDED_CODE, SEEDED_NAME, SEEDED_PHON
 
 
 def test_successful_verification_returns_details(service):
-    result = service.verify_identity(CALL_A, "k7r-t4m", "(555) 000-0001")
+    result = service.verify_identity(CALL_A, "k7r-t4m", "(201) 555-0101")
     assert result["confirmation_code"] == SEEDED_CODE
     assert result["patient_name"] == SEEDED_NAME  # the name comes from the database
     assert result["doctor"] == "Dr. Elena Rivera" and result["status"] == "booked"
@@ -15,7 +15,7 @@ def test_successful_verification_returns_details(service):
 
 @pytest.mark.parametrize("code,phone", [
     ("AAAAAA", SEEDED_PHONE),        # wrong code
-    (SEEDED_CODE, "+15550009999"),   # wrong phone
+    (SEEDED_CODE, "+12015550999"),   # wrong phone
     ("HX3PVA", SEEDED_PHONE),        # someone else's code
 ])
 def test_failures_are_generic(service, code, phone):
@@ -63,39 +63,49 @@ def test_format_errors_do_not_count_toward_lockout(service, code, phone):
     assert service.verify_identity(CALL_A, SEEDED_CODE, SEEDED_PHONE)["status"] == "booked"
 
 
-def test_phone_normalization():
-    from app.appointment_service import normalize_phone
-
-    assert normalize_phone("(555) 000-0001") == "+15550000001"
-    assert normalize_phone("+92 333 8460980") == "+923338460980"
-    assert normalize_phone("0092 333 8460980") == "+923338460980"
-    with pytest.raises(InvalidInput, match="country code"):
-        normalize_phone("0336 9372514")
-
-
-def test_phones_match_allows_trunk_zero_after_country_code():
-    from app.appointment_service import phones_match
-    assert phones_match("+9203338460980", "+923338460980")
-    assert phones_match("+15550000001", "+15550000001")
-    assert not phones_match("+923338460981", "+923338460980")
-    assert not phones_match("+9233384609800", "+923338460980")
-
-
-def test_verification_accepts_trunk_zero(service):
-    # Seeded phone +15550000001; "+1 0555..." is the same number with a stray trunk 0.
-    assert service.verify_identity(CALL_A, SEEDED_CODE, "+1 0555 000 0001")["status"] == "booked"
-
-
-@pytest.mark.parametrize("spoken,digits", [
-    ("plus nine two triple three eight four six zero nine eight zero", "+923338460980"),
-    ("+92 triple 3 846 0980", "+923338460980"),
-    ("9 2 3 3 3 8 4 6 0 9 8 0", "+923338460980"),
-    ("five five five oh one oh, nine nine nine nine", "+15550109999"),
-    ("five five five, zero double one, double nine double nine", "+15550119999"),
+# offline. Synthetic numbers from libphonenumber's documented example and fictional ranges:
+# US 201-555-01XX, UK 07400 123456, Pakistan 0301 2345678.
+@pytest.mark.parametrize("said,country,e164", [
+    # already-formatted digits
+    ("(201) 555-0101", "US", "+12015550101"),
+    ("201.555.0101", "US", "+12015550101"),
+    ("1 201 555 0101", "US", "+12015550101"),
+    # "oh" versus zero, double and triple
+    ("two oh one five five five oh one oh one", "US", "+12015550101"),
+    ("two zero one triple five zero one zero one", "US", "+12015550101"),
+    ("two oh one, five double five, oh one oh one", "US", "+12015550101"),
+    # international: "plus", "00", or a country code said without "plus"
+    ("plus four four seven four double oh one two three four five six", "US", "+447400123456"),
+    ("+44 7400 123456", "US", "+447400123456"),
+    ("0044 7400 123456", "US", "+447400123456"),
+    ("plus nine two three oh one two three four five six seven eight", "US", "+923012345678"),
+    ("92 301 2345678", "US", "+923012345678"),
+    # a trunk 0 kept after the country code is dropped
+    ("+92 0301 2345678", "US", "+923012345678"),
+    # leading zero: a local number where the clinic's country uses a trunk 0
+    ("07400 123456", "GB", "+447400123456"),
+    ("my number is oh seven four double oh one two three four five six", "GB", "+447400123456"),
 ])
-def test_spoken_phone_numbers_are_converted_in_code(spoken, digits):
+def test_phone_numbers_are_converted_and_validated_in_code(said, country, e164):
     from app.appointment_service import normalize_phone
-    assert normalize_phone(spoken) == digits
+    assert normalize_phone(said, country) == e164
+
+
+@pytest.mark.parametrize("said,problem", [
+    ("0301 2345678", "country code"),      # leading zero, US clinic: country unknown
+    ("201 555", "incomplete"),             # too short
+    ("plus four four seven seven", "incomplete"),
+    ("123 456 7890", "valid"),             # no such US area code
+])
+def test_invalid_phone_numbers_name_the_problem(said, problem):
+    from app.appointment_service import normalize_phone
+    with pytest.raises(InvalidInput, match=problem):
+        normalize_phone(said, "US")
+
+
+def test_verification_accepts_spoken_and_international_forms(service):
+    assert service.verify_identity(CALL_A, SEEDED_CODE,
+                                   "two oh one five five five oh one oh one")["status"] == "booked"
 
 
 @pytest.mark.parametrize("spoken", ["four double d four h j", "4 D D 4 H J", "4DD4HJ",
@@ -106,5 +116,5 @@ def test_spoken_codes_are_converted_in_code(spoken):
 
 
 def test_verification_accepts_spoken_words(service):
-    result = service.verify_identity(CALL_A, "k seven r t four m", "five five five triple zero triple zero one")
+    result = service.verify_identity(CALL_A, "k seven r t four m", "two oh one triple five oh one oh one")
     assert result["confirmation_code"] == SEEDED_CODE

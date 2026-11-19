@@ -81,7 +81,7 @@ def test_lookup_after_cancel_and_no_further_changes(service):
     proposal = service.propose_cancellation(CALL_A, appt_id)
     service.cancel_appointment(CALL_A, proposal["token"], appt_id)
 
-    details = service.verify_identity(CALL_B, "K7RT4M", "+15550000001")
+    details = service.verify_identity(CALL_B, "K7RT4M", "+12015550101")
     assert details["status"] == "cancelled"
     with pytest.raises(InvalidInput, match="already cancelled"):
         service.propose_reschedule(CALL_B, appt_id, "2026-11-18T09:00")
@@ -89,7 +89,7 @@ def test_lookup_after_cancel_and_no_further_changes(service):
 
 def test_cancelled_slot_can_be_booked_again(service):
     appt_id = verified_id(service)
-    details = service.verify_identity(CALL_A, "K7RT4M", "+15550000001")
+    details = service.verify_identity(CALL_A, "K7RT4M", "+12015550101")
     proposal = service.propose_cancellation(CALL_A, appt_id)
     service.cancel_appointment(CALL_A, proposal["token"], appt_id)
     day, hhmm = details["start"].split("T")
@@ -98,12 +98,12 @@ def test_cancelled_slot_can_be_booked_again(service):
 
 
 def test_callback_request_recorded(service, db_path):
-    result = service.record_callback(CALL_A, "Alex Fakename", "555-010-9999", "Billing question")
+    result = service.record_callback(CALL_A, "Alex Fakename", "201-555-0199", "Billing question")
     assert result == {"transferred": False, "callback_recorded": True}
     conn = db.connect(db_path)
     row = conn.execute("SELECT * FROM callback_requests").fetchone()
     conn.close()
-    assert row["phone"] == "+15550109999" and row["reason"] == "Billing question"
+    assert row["phone"] == "+12015550199" and row["reason"] == "Billing question"
     with pytest.raises(InvalidInput):
         service.record_callback(CALL_A, "Alex Fakename", None, "Billing question")
 

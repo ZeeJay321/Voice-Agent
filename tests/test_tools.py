@@ -6,7 +6,8 @@ from dataclasses import dataclass, field
 import pytest
 
 from app import db
-from app.tools import WRITE_TOOLS, CallSession, build_tools
+from app.appointment_service import CONFIRM_QUESTION
+from app.tools import WRITE_TOOLS, CallSession, build_tools, gentle_goodbye, safe_goodbye
 from tests.conftest import CALL_A, SEEDED_CODE, SEEDED_PHONE
 
 
@@ -39,6 +40,12 @@ def call(tools, tool_name, /, **arguments) -> dict:
     return params.results[0]
 
 
+def heard_then_answered(session):
+    """What the bot reports on a real call: the read-back played in full, then the caller spoke."""
+    session.assistant_turn_stopped(f"Dr. Rivera, Monday. {CONFIRM_QUESTION}", interrupted=False)
+    session.user_turn_started()
+
+
 def test_every_tool_has_a_handler_and_valid_schema(tools):
     expected = {"search_doctors", "check_availability", "get_clinic_info", "propose_booking",
                 "book_appointment", "get_appointment", "propose_reschedule",
@@ -64,7 +71,7 @@ def test_write_tools_survive_interruptions(tools):
         assert getattr(schema.handler, "_pipecat_cancel_on_interruption", True) is expected, name
 
 
-def test_booking_flow_through_tools(tools):
+def test_booking_flow_through_tools(tools, session):
     found = call(tools, "search_doctors", specialty="Family Medicine")
     doctor_id = found["doctors"][0]["doctor_id"]
     slots = call(tools, "check_availability", doctor_id=doctor_id, date="2026-11-16", time="09:00")
@@ -72,9 +79,10 @@ def test_booking_flow_through_tools(tools):
     start = slots["slots"][0]["start"]
 
     proposal = call(tools, "propose_booking", doctor_id=doctor_id, start=start,
-                    patient_name="Alex Fakename", phone="5550109999")
+                    patient_name="Alex Fakename", phone="2015550199")
     assert proposal["ok"] and "explicit yes" in proposal["next_step"]
 
+    heard_then_answered(session)
     booked = call(tools, "book_appointment", token=proposal["token"], doctor_id=doctor_id, start=start)
     assert booked["ok"] and len(booked["confirmation_code"]) == 6
 
@@ -108,10 +116,11 @@ def test_failed_verification_clears_session(tools, session):
     assert session.verified_appointment_id is None
 
 
-def test_cancel_flow_uses_session_appointment(tools, service, db_path):
+def test_cancel_flow_uses_session_appointment(tools, session, service, db_path):
     call(tools, "get_appointment", confirmation_code=SEEDED_CODE, phone=SEEDED_PHONE)
     proposal = call(tools, "propose_cancellation")
     assert proposal["ok"]
+    heard_then_answered(session)
     result = call(tools, "cancel_appointment", token=proposal["token"])
     assert result["ok"] and result["cancelled"]
     conn = db.connect(db_path)
@@ -123,19 +132,19 @@ def test_cancel_flow_uses_session_appointment(tools, service, db_path):
 
 def test_transfer_never_claims_a_transfer(tools):
     result = call(tools, "transfer_to_staff", reason="Billing question", name="Alex Fakename",
-                  phone="5550109999")
+                  phone="2015550199")
     assert result == {"ok": True, "transferred": False, "callback_recorded": True}
 
 
 def test_unexpected_error_is_generic(tools, service, monkeypatch):
     def boom(*args):
-        raise RuntimeError("Alex Fakename 5550109999")  # must not reach the result
+        raise RuntimeError("Alex Fakename 2015550199")  # must not reach the result
     monkeypatch.setattr(service, "search_doctors", boom)
     session = CallSession(call_id=CALL_A)
     fresh = {t.name: t for t in build_tools(service, session)}
     result = call(fresh, "search_doctors", name="Rivera")
-    assert result == {"ok": False, "error": "internal_error",
-                      "message": "Sorry, something went wrong on my side."}
+    assert result["error"] == "internal_error" and "Fakename" not in result["message"]
+    assert "staff call back" in result["message"]
 
 
 class FakeContext:
@@ -265,7 +274,8 @@ def test_end_call_refused_when_caller_may_be_in_distress(tools, text):
 
     asyncio.run(tools["end_call"].handler(EndCallParams(context=FakeContext(text))))
     assert calls[0][0]["error"] == "caller_may_be_in_distress"
-    assert "988" in calls[0][0]["message"]
+    assert "911" in calls[0][0]["message"] and "988" in calls[0][0]["message"]
+    assert "local emergency number" in calls[0][0]["message"]
     assert queued == []
 
 
@@ -276,9 +286,7 @@ def test_ordinary_goodbyes_are_not_distress(text):
     assert not caller_may_be_in_distress(text)
 
 
-def test_goodbye_after_distress_points_to_help(tools):
-    from app.tools import SAFE_GOODBYE
-
+def test_goodbye_after_distress_points_to_help(tools, service):
     queued = []
 
     class FakeWorker:
@@ -299,7 +307,7 @@ def test_goodbye_after_distress_points_to_help(tools):
     ctx._messages[:0] = [{"role": "user", "content": "I hate myself. I'm going to kill myself."},
                          {"role": "assistant", "content": "Please call 911 right now."}]
     asyncio.run(tools["end_call"].handler(EndCallParams(context=ctx)))
-    assert queued[0].text == SAFE_GOODBYE and "988" in SAFE_GOODBYE
+    assert queued[0].text == safe_goodbye(service.clinic) and "988" in queued[0].text
 
 
 def _run_end_call(tools, ctx):
@@ -333,14 +341,12 @@ def test_end_call_refused_once_when_caller_sounds_low(tools, text):
     assert queued == []
 
 
-def test_goodbye_after_low_mood_is_gentle(tools):
-    from app.tools import GENTLE_GOODBYE
-
+def test_goodbye_after_low_mood_is_gentle(tools, service):
     ctx = FakeContext("Okay, thank you. Bye.")
     ctx._messages[:0] = [{"role": "user", "content": "I'm feeling a bit down."},
                          {"role": "assistant", "content": "I'm sorry to hear that."}]
     queued, calls = _run_end_call(tools, ctx)
-    assert calls[0] == {"ok": True} and queued[0].text == GENTLE_GOODBYE
+    assert calls[0] == {"ok": True} and queued[0].text == gentle_goodbye(service.clinic)
 
 
 @pytest.mark.parametrize("text", ["No thanks, goodbye.", "No, I feel fine. Bye.",
@@ -356,3 +362,140 @@ def test_low_mood_refuses_only_once_per_call(tools):
     queued, second = _run_end_call(tools, ctx)
     assert first[0]["error"] == "caller_sounds_low"
     assert second[0] == {"ok": True} and queued  # the next goodbye ends the call
+
+
+# ---- Stage 1: safety settings, consent, tool errors (all offline) -------------------------
+
+US = {"emergency_number": "911", "crisis_line": "988", "region": "the United States"}
+NO_CRISIS_LINE = {"emergency_number": "112", "crisis_line": None, "region": "the clinic's country"}
+
+
+def test_safety_texts_come_from_clinic_settings():
+    assert "911" in safe_goodbye(US) and "988" in safe_goodbye(US)
+    assert "Outside the United States, call your local emergency number" in safe_goodbye(US)
+    assert "988" in gentle_goodbye(US)
+    assert "112" in safe_goodbye(NO_CRISIS_LINE) and "988" not in safe_goodbye(NO_CRISIS_LINE)
+    assert "local emergency services" in gentle_goodbye(NO_CRISIS_LINE)
+    assert "988" not in gentle_goodbye(NO_CRISIS_LINE)
+
+
+def _propose(tools):
+    return call(tools, "propose_booking", doctor_id="dr-rivera", start="2026-11-16T09:00",
+                patient_name="Alex Fakename", phone="2015550199")
+
+
+def _book(tools, proposal):
+    return call(tools, "book_appointment", token=proposal["token"], doctor_id="dr-rivera",
+                start="2026-11-16T09:00")
+
+
+def test_write_refused_in_the_same_turn_as_the_proposal(tools, session):
+    proposal = _propose(tools)
+    assert _book(tools, proposal)["error"] == "confirmation_required"  # read-back not played
+
+
+def test_write_refused_until_the_caller_speaks_after_the_readback(tools, session):
+    proposal = _propose(tools)
+    session.assistant_turn_stopped(f"... {CONFIRM_QUESTION}", interrupted=False)
+    assert _book(tools, proposal)["error"] == "confirmation_required"  # no reply yet
+    session.user_turn_started()
+    assert _book(tools, proposal)["ok"]
+
+
+def test_write_refused_when_the_readback_was_interrupted(tools, session):
+    proposal = _propose(tools)
+    session.assistant_turn_stopped("Dr. Rivera, Monday", interrupted=True)
+    session.user_turn_started()
+    assert _book(tools, proposal)["error"] == "confirmation_required"
+
+
+def test_old_token_refused_after_a_new_proposal(tools, session):
+    first = _propose(tools)
+    heard_then_answered(session)
+    call(tools, "propose_booking", doctor_id="dr-rivera", start="2026-11-16T09:30",
+         patient_name="Alex Fakename", phone="2015550199")  # caller changed the time
+    assert _book(tools, first)["error"] == "confirmation_required"
+
+
+def test_repeated_write_returns_the_original_result(tools, session):
+    proposal = _propose(tools)
+    heard_then_answered(session)
+    first = _book(tools, proposal)
+    again = _book(tools, proposal)  # e.g. the reply was lost and the model tries again
+    assert again["ok"] and again["confirmation_code"] == first["confirmation_code"]
+    assert again["already_completed"] is True
+
+
+def test_read_tools_have_a_timeout_and_writes_do_not(tools):
+    # A Pipecat timeout cancels the handler but not the thread, so writes must not have one.
+    from app.tools import END_CALL_TOOL, READ_TIMEOUT_SECS
+    for name, schema in tools.items():
+        timeout = getattr(schema.handler, "_pipecat_timeout_secs", None)
+        expected = None if name in WRITE_TOOLS | {END_CALL_TOOL} else READ_TIMEOUT_SECS
+        assert timeout == expected, name
+
+
+def test_read_is_retried_once_then_switched_off(tools, service, monkeypatch):
+    attempts = []
+
+    def boom(*args):
+        attempts.append(1)
+        raise RuntimeError("database is locked")
+    monkeypatch.setattr(service, "search_doctors", boom)
+    session = CallSession(call_id=CALL_A)
+    fresh = {t.name: t for t in build_tools(service, session)}
+    assert call(fresh, "search_doctors", name="Rivera")["error"] == "internal_error"
+    assert len(attempts) == 2  # one retry
+    assert call(fresh, "search_doctors", name="Rivera")["error"] == "tool_unavailable"
+    assert len(attempts) == 2  # a failing tool is not called again
+
+
+def test_write_that_fails_after_committing_is_reconciled(tools, session, service, monkeypatch):
+    proposal = _propose(tools)
+    heard_then_answered(session)
+    real = service.book_appointment
+
+    def commits_then_fails(*args):
+        real(*args)
+        raise RuntimeError("connection lost")
+    monkeypatch.setattr(service, "book_appointment", commits_then_fails)
+    fresh = {t.name: t for t in build_tools(service, session)}
+    result = _book(fresh, proposal)
+    assert result["ok"] and len(result["confirmation_code"]) == 6
+
+
+def test_write_with_unknown_outcome_is_never_reported_as_done(tools, session, service, monkeypatch):
+    import app.tools as tools_module
+
+    proposal = _propose(tools)
+    heard_then_answered(session)
+    calls = []
+
+    def slow(*args):
+        calls.append(1)
+        import time
+        time.sleep(0.3)
+        raise RuntimeError("never committed")
+    monkeypatch.setattr(service, "book_appointment", slow)
+    monkeypatch.setattr(tools_module, "WRITE_WAIT_SECS", 0.05)
+    fresh = {t.name: t for t in build_tools(service, session)}
+    result = _book(fresh, proposal)
+    assert result["error"] == "outcome_unknown" and "staff member will confirm" in result["message"]
+    assert calls == [1]  # never retried
+
+
+def test_end_call_refused_while_a_tool_is_running(tools, session):
+    session.in_flight = 1
+    queued, calls = _run_end_call(tools, FakeContext("No thanks, goodbye."))
+    assert calls[0]["error"] == "request_in_progress" and queued == []
+
+
+def test_verifying_one_booking_does_not_open_another(tools, session, service):
+    from tests.conftest import book
+    _, other = book(service, "CA00000000000000000000000000000009", "dr-rivera", "2026-11-16T09:00")
+    call(tools, "get_appointment", confirmation_code=SEEDED_CODE, phone=SEEDED_PHONE)
+    mine = session.verified_appointment_id
+    wrong = call(tools, "get_appointment", confirmation_code=other["confirmation_code"],
+                 phone=SEEDED_PHONE)  # someone else's code with my phone
+    assert wrong["error"] == "verification_failed"
+    assert session.verified_appointment_id is None and mine is not None

@@ -65,12 +65,12 @@ def test_audit_log_is_append_only(service, db_path):
 
 
 def test_audit_log_has_no_phi(service, db_path):
-    book(service, CALL_A, "dr-rivera", "2026-11-16T09:00", name="Alex Fakename", phone="5550109999")
+    book(service, CALL_A, "dr-rivera", "2026-11-16T09:00", name="Alex Fakename", phone="2015550199")
     conn = db.connect(db_path)
     rows = [tuple(r) for r in conn.execute("SELECT * FROM audit_log")]
     conn.close()
     text = repr(rows)
-    assert "Fakename" not in text and "5550109999" not in text
+    assert "Fakename" not in text and "2015550199" not in text
 
 
 def test_database_rejects_double_booking_directly(service, db_path):
@@ -93,3 +93,19 @@ def test_database_rejects_double_booking_directly(service, db_path):
         )
     finally:
         conn.close()
+
+
+def test_seed_requires_clinic_safety_settings(tmp_path):
+    # offline: a clinic without its emergency settings must not start.
+    import json
+    import shutil
+
+    import pytest
+
+    for f in db.DATA_FILES_DIR.glob("*.json"):
+        shutil.copy(f, tmp_path / f.name)
+    clinic = json.loads((tmp_path / "clinic.json").read_text())
+    del clinic["emergency_number"], clinic["default_country"]
+    (tmp_path / "clinic.json").write_text(json.dumps(clinic))
+    with pytest.raises(ValueError, match="default_country, emergency_number"):
+        db.load_seed(tmp_path)

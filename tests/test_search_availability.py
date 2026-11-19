@@ -59,7 +59,7 @@ def test_day_without_doctor_hours_offers_next_days(service):
 def test_fully_booked_day_says_so(service):
     # Dr. Rivera works 9 AM to noon on Fridays; the seeded K7RT4M booking already holds 9 AM.
     for i, start in enumerate(["09:30", "10:00", "10:30", "11:00", "11:30"]):
-        book(service, CALL_A, "dr-rivera", f"2026-11-20T{start}", phone=f"555010{i:04d}")
+        book(service, CALL_A, "dr-rivera", f"2026-11-20T{start}", phone=f"201555{i:04d}")
     result = service.check_availability(CALL_A, "dr-rivera", "2026-11-20")
     assert result["available"] is False
     assert result["reason"] == "Dr. Elena Rivera has no free times left on Friday, November 20."

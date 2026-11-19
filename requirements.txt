@@ -1,3 +1,5 @@
 # Runtime dependencies. Pinned: do not upgrade Pipecat without review.
 # Install only the extra for the LLM provider in use (LLM_PROVIDER, default openai).
 pipecat-ai[openai,deepgram,elevenlabs,kokoro,rnnoise,silero,runner,webrtc,websocket]==1.15.0
+# Phone number validation and E.164 formatting (app/appointment_service.py).
+phonenumbers==9.0.42

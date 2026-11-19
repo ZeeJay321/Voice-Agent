@@ -19,6 +19,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+import phonenumbers
+
 from app import db
 
 # No look-alike characters (0/O, 1/I/L, 2/Z, 5/S, 6/G, 8/B, 9): easy to read out one at a time.
@@ -116,23 +118,55 @@ def spoken_to_chars(raw: str | None) -> str:
     return "".join(out)
 
 
-def normalize_phone(raw: str | None) -> str:
-    """E.164 form. 10 digits are a US number; others must start with their country code.
+def _said_plus(raw: str) -> bool:
+    """True if "+" or "plus" comes before the first digit: the caller gave a country code."""
+    m = re.search(r"\+|\bplus\b", raw.lower())
+    return bool(m) and not re.search(r"\d", spoken_to_chars(raw[:m.start()]))
 
-    A leading "00" (international dialling prefix) is dropped. A remaining leading 0 is a local
-    trunk prefix (e.g. Pakistan's 0336...), which cannot be stored without the country code.
+
+def _valid(number: phonenumbers.PhoneNumber | None) -> bool:
+    return number is not None and phonenumbers.is_valid_number(number)
+
+
+def _parse(text: str, region: str | None) -> phonenumbers.PhoneNumber | None:
+    try:
+        return phonenumbers.parse(text, region)
+    except phonenumbers.NumberParseException:
+        return None
+
+
+def normalize_phone(raw: str | None, default_country: str = "US") -> str:
+    """E.164 form of a phone number as spoken or typed, validated with ``phonenumbers``.
+
+    Spoken words are converted first ("double", "triple", "oh"). A number said with "plus" or
+    "00" is international; otherwise it is read as a ``default_country`` number (so a local
+    leading 0 works where that country uses one), then as digits that already start with a
+    country code. Raises InvalidInput with a short, speakable reason.
     """
+    raw = raw or ""
     digits = re.sub(r"\D", "", spoken_to_chars(raw))
-    if digits.startswith("00"):
-        digits = digits[2:]
-    if digits.startswith("0"):
-        raise InvalidInput("Please include the country code, for example plus nine two for "
-                           "Pakistan, instead of the leading zero.")
-    if len(digits) == 10:
-        digits = "1" + digits
-    if not 11 <= len(digits) <= 15:
-        raise InvalidInput("Please give a full phone number, including the area code.")
-    return "+" + digits
+    if _said_plus(raw):
+        text, region = "+" + digits, None
+    elif digits.startswith("00"):
+        text, region = "+" + digits[2:], None
+    else:
+        text, region = digits, default_country
+    number = _parse(text, region)
+    if not _valid(number) and region and not digits.startswith("0"):
+        with_code = _parse("+" + digits, None)  # said without "plus" but with a country code
+        if _valid(with_code):
+            number = with_code
+    if _valid(number):
+        return phonenumbers.format_number(number, phonenumbers.PhoneNumberFormat.E164)
+    if number is not None and (phonenumbers.is_possible_number_with_reason(number)
+                               == phonenumbers.ValidationResult.TOO_SHORT):
+        raise InvalidInput("That phone number seems incomplete. Please say the whole number, "
+                           "including the area code.")
+    if region and digits.startswith("0"):
+        raise InvalidInput("Please include the country code, for example plus four four, "
+                           "instead of the leading zero.")
+    raise InvalidInput("That phone number doesn't seem valid. Please say it again, with the "
+                       "country code if it is from another country.")
 
 
 # Everyday names for each specialty, so "GP", "heart doctor" or a misheard "general
@@ -153,15 +187,6 @@ def resolve_specialty(text: str | None) -> str:
         if any(re.search(rf"\b{re.escape(a)}(s|ren|ician|ics?)?\b", words) for a in aliases):
             return specialty
     return text or ""
-
-
-def phones_match(given: str, stored: str) -> bool:
-    """E.164 numbers equal, or equal once a trunk 0 typed after the country code is dropped
-    ("+92 0333..." for "+92 333..."). The country code is 1-3 digits, so the 0 is at index 2-4."""
-    if given == stored:
-        return True
-    return any(given[i] == "0" and given[:i] + given[i + 1:] == stored for i in (2, 3, 4)
-               if i < len(given))
 
 
 def spoken_phone(e164: str) -> str:
@@ -219,8 +244,13 @@ class AppointmentService:
         self.seed = seed or db.load_seed()
         self.clinic = self.seed["clinic"]
         self.tz = ZoneInfo(self.clinic["timezone"])
+        if self.clinic["default_country"] not in phonenumbers.SUPPORTED_REGIONS:
+            raise ValueError(f"Unknown default_country {self.clinic['default_country']!r} in clinic.json")
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         db.init_db(self.db_path, self.seed, self.now().date(), self._utc_iso())
+
+    def _phone(self, raw: str | None) -> str:
+        return normalize_phone(raw, self.clinic["default_country"])
 
     # ---- time helpers -------------------------------------------------------------------
 
@@ -480,6 +510,24 @@ class AppointmentService:
                             (code,)).fetchone() is None:
                 return code
 
+    def reconcile(self, call_id: str, operation: str, token: str | None) -> dict | None:
+        """Stored result of this call's write with ``token`` if it completed, else None.
+
+        Internal only (not a tool): used when a write's outcome is uncertain (timeout or
+        unexpected error) and before a repeated write. Scoped to the call's own token, so it
+        never reveals another caller's appointment.
+        """
+        conn = db.connect(self.db_path)
+        try:
+            row = conn.execute(
+                "SELECT * FROM confirmation_tokens WHERE token = ? AND call_id = ? AND operation = ? "
+                "AND used_at IS NOT NULL",
+                (normalize_code(token), call_id, operation),
+            ).fetchone()
+            return self._stored_result(row)[0] if row else None
+        finally:
+            conn.close()
+
     # ---- read operations ----------------------------------------------------------------
 
     def search_doctors(self, call_id: str, name: str | None = None,
@@ -576,7 +624,7 @@ class AppointmentService:
             # Format errors are not identity failures: they are checked first, reported
             # specifically, and not counted toward the lockout.
             code = validate_code_format(confirmation_code)
-            phone_e164 = normalize_phone(phone)
+            phone_e164 = self._phone(phone)
             failures = conn.execute(
                 "SELECT COUNT(*) FROM audit_log WHERE call_id = ? AND operation = 'verify_identity' "
                 "AND outcome = ?",
@@ -588,13 +636,13 @@ class AppointmentService:
                     "I can arrange for a staff member to call you back."
                 )
             generic = IdentityFailed("I couldn't verify those details. Please check them and try again.")
-            # The code must match exactly; the phone allows a trunk 0 after the country code.
+            # Both are compared in normalized form (code letters, E.164 phone).
             row = conn.execute(
                 "SELECT a.id, p.phone FROM appointments a "
                 "JOIN patients p ON p.id = a.patient_id WHERE a.confirmation_code = ?",
                 (code,),
             ).fetchone()
-            if row is None or not phones_match(phone_e164, row["phone"]):
+            if row is None or phone_e164 != row["phone"]:
                 raise generic
             appt = self._appointment(conn, row["id"])
             return {"appointment_id": appt["id"], **self._appointment_details(appt)}, appt["id"]
@@ -622,7 +670,7 @@ class AppointmentService:
                 raise InvalidInput("Please give the patient's first and last name.")
             dt = self._parse_start(start)
             args = {"doctor_id": doctor["id"], "start": dt.isoformat(timespec="minutes"),
-                    "patient_name": name, "phone": normalize_phone(phone)}
+                    "patient_name": name, "phone": self._phone(phone)}
             readback = (f"{doctor['name']}, {spoken_datetime(dt)}, for {name}, "
                         f"phone number {spoken_phone(args['phone'])}. {CONFIRM_QUESTION}")
             done = self._completed_token(conn, call_id, "book", args)
@@ -776,7 +824,7 @@ class AppointmentService:
                         reason: str | None) -> dict:
         def run(conn):
             _require(name=name, phone=phone, reason=reason)
-            phone_e164 = normalize_phone(phone)
+            phone_e164 = self._phone(phone)
             conn.execute(
                 "INSERT INTO callback_requests (call_id, name, phone, reason, created_at) "
                 "VALUES (?, ?, ?, ?, ?)",
