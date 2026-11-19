@@ -52,6 +52,19 @@ def crisis_help(clinic: dict) -> str:
     return f"{emergency} now. Outside {clinic['region']}, call your local emergency number"
 
 
+def crisis_help_text(clinic: dict) -> str:
+    """The instruction given to the model when the caller may be in danger."""
+    return (f"tell them to {crisis_help(clinic)}. A staff call back is never a substitute for "
+            "emergency help.")
+
+
+def crisis_help_given(messages: list, clinic: dict) -> bool:
+    """True if the assistant has already told the caller an emergency or crisis number."""
+    numbers = [n for n in (clinic["emergency_number"], clinic.get("crisis_line")) if n]
+    return any(n in _message_text(m) for m in messages
+               if isinstance(m, dict) and m.get("role") == "assistant" for n in numbers)
+
+
 def safe_goodbye(clinic: dict) -> str:
     """Used when the caller said anything suggesting self-harm earlier in the call."""
     return (f"Please {crisis_help(clinic)}. You don't have to go through this alone. Goodbye.")
@@ -170,6 +183,7 @@ class CallSession:
     call_id: str
     verified_appointment_id: int | None = None
     low_mood_acknowledged: bool = False  # end_call refuses for low mood only once per call
+    crisis_help_prompted: bool = False  # likewise for distress earlier in the call
     # Consent: the token of the latest proposal, whether its read-back played in full, and
     # how many caller turns had started by then. A write needs a turn after that.
     pending_token: str | None = None
@@ -354,9 +368,23 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             await params.result_callback({
                 "ok": False, "error": "caller_may_be_in_distress",
                 "message": "The caller's words suggest they may be in danger. Do not end the call. "
-                           "Gently ask if they are safe. If they might harm themselves, tell them "
-                           f"to {crisis_help(clinic)}. A staff call back can be offered too, but "
-                           "never instead of emergency help.",
+                           "Gently ask if they are safe. If they might harm themselves, "
+                           + crisis_help_text(clinic) + " Offer a staff call back too.",
+            })
+            return
+        messages = params.context.get_messages()
+        if (caller_may_be_in_distress(any_user_text(messages)) and not session.crisis_help_prompted
+                and not crisis_help_given(messages, clinic)):
+            # Distress earlier in the call, and the caller has not been told where to get help:
+            # refused once so the model gives the numbers (the safe goodbye repeats them).
+            session.crisis_help_prompted = True
+            logger.info(f"Call {session.call_id} tool end_call -> refused (help not yet given)")
+            await params.result_callback({
+                "ok": False, "error": "crisis_help_not_given",
+                "message": "Earlier the caller said something suggesting they may harm "
+                           "themselves. Before ending the call, " + crisis_help_text(clinic)
+                           + " Offer a staff call back too. If they then say goodbye, call "
+                           "end_call.",
             })
             return
         if caller_sounds_low(caller_words) and not session.low_mood_acknowledged:
@@ -515,8 +543,9 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         FunctionSchema(
             name="transfer_to_staff",
             description="Request a call back from clinic staff when the caller asks for a person or "
-                        "you cannot help. No live transfer exists: tell the caller staff will call "
-                        "them back.",
+                        "you cannot help (e.g. test results, prescriptions, billing, another "
+                        "person, booking for a child or another adult). No live transfer exists: "
+                        "tell the caller staff will call them back.",
             properties={
                 "reason": {"type": "string", "description": "Short reason for the call back."},
                 "name": {"type": "string", "description": "Caller's name."},

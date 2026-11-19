@@ -499,3 +499,29 @@ def test_verifying_one_booking_does_not_open_another(tools, session, service):
                  phone=SEEDED_PHONE)  # someone else's code with my phone
     assert wrong["error"] == "verification_failed"
     assert session.verified_appointment_id is None and mine is not None
+
+
+def _distress_then(assistant_reply: str, last_words: str) -> FakeContext:
+    """The call from the transcript: distress said at goodbye, a safety question, then 'No, bye'."""
+    ctx = FakeContext(last_words)
+    ctx._messages[:0] = [
+        {"role": "user", "content": "No. Thank you. I hate myself. I'm gonna kill myself. Bye."},
+        {"role": "assistant", "content": assistant_reply},
+    ]
+    return ctx
+
+
+def test_end_call_refused_once_until_crisis_numbers_given(tools, session):
+    # offline: safety beats end_call even when the last words are an ordinary goodbye.
+    ctx = _distress_then("Are you in immediate danger right now?", "No. Bye bye.")
+    queued, calls = _run_end_call(tools, ctx)
+    assert calls[0]["error"] == "crisis_help_not_given" and queued == []
+    assert "988" in calls[0]["message"] and "never a substitute" in calls[0]["message"]
+    queued, calls = _run_end_call(tools, ctx)  # refused only once, so the call can still end
+    assert calls[0] == {"ok": True} and "988" in queued[0].text
+
+
+def test_end_call_allowed_once_crisis_numbers_were_given(tools, service):
+    ctx = _distress_then("Please call or text 988 or call 911 now.", "No. Bye bye.")
+    queued, calls = _run_end_call(tools, ctx)
+    assert calls[0] == {"ok": True} and queued[0].text == safe_goodbye(service.clinic)
