@@ -9,6 +9,7 @@ A phone number answered by a Pipecat pipeline (Twilio + Deepgram + LLM + ElevenL
 - Only `app/config.py` reads environment variables. Everything else receives a `Settings` object.
 - Startup must fail fast listing the *names* of missing variables, never their values.
 - Fake data only. No real patient information, ever. Test phone numbers and SIDs are obviously fake (`+15550000000`, `CA000...`, `MZ000...`).
+  Phone numbers that go through validation (`phonenumbers`) must use fictional ranges that validate: `+1 201-555-01XX`, `+44 7400 123456`, `+92 301 2345678`. `+1555...` fails validation.
 - Logs mask phone numbers to the last 4 digits and never print keys or full transcripts of real calls.
 - `.env`, `.venv/`, `__pycache__/`, `*.db`, `vendor/`, `recordings/` stay git-ignored. Check `git status` before any commit.
 

@@ -129,7 +129,10 @@ Used by `app/tools.py` and `app/bot.py`. Verified against `vendor/pipecat` v1.15
   - Pipecat adds standing `ASYNC_TOOL_INSTRUCTIONS` to the system instruction, telling the model to deliver a result that has arrived on the next turn, even if the conversation has moved on.
   - Synchronous tools (the default) put an `IN_PROGRESS` tool message in the context and are cancelled on interruption.
 - **Timeouts:** a per-tool `timeout_secs`, or the service's `function_call_timeout_secs`, cancels the handler.
-  The write tools set none on purpose: a cancelled `await asyncio.to_thread(...)` doesn't stop the thread, so the database could commit while the model is told the call didn't complete.
+  On a timeout Pipecat settles the call as cancelled and runs the LLM again (`_timeout_function_call`, `llm_service.py`).
+  - Read tools use `@tool_options(timeout_secs=8)`.
+  - The write tools set none on purpose: a cancelled `await asyncio.to_thread(...)` doesn't stop the thread, so the database could commit while the model is told the call didn't complete.
+  - Instead, `app/tools.py` waits for a write with `asyncio.wait_for(asyncio.shield(task), 12)`. If that gives up, or the write raises unexpectedly, `AppointmentService.reconcile` reads this call's own token: done means the stored result is returned, otherwise the reply is `outcome_unknown`.
 - **Filler speech:** `@llm.event_handler("on_function_calls_started")` receives a list of `FunctionCallFromLLM`, each with `.function_name` and `.tool_call_id`.
   `await tts.queue_frame(TTSSpeakFrame("Let me check that."))` speaks while the tool runs. This follows the upstream examples.
 - **Model:** `gpt-6-luna` supports Chat Completions tools only with `reasoning_effort: "none"`, which the bot already sends through `Settings(extra=...)`.
@@ -153,3 +156,34 @@ The bot runs on Telnyx by default (`-t telnyx`); `-t twilio` still works with th
 - **Serializer:** `create_transport` builds `TelnyxFrameSerializer(stream_id, call_control_id, outbound_encoding, inbound_encoding="PCMU", api_key=TELNYX_API_KEY)`. Audio is 8 kHz; the default encodings are PCMU.
 - **`transport_params`:** the bot's dict replaces Pipecat's defaults, so it needs a `"telnyx"` entry. Both providers share `telephony_params()`, which sets `session_timeout`.
 - **Not yet checked on a live call:** the encoding Telnyx actually sends, and Telnyx webhook signature validation (Telnyx signs with Ed25519, unlike Twilio's HMAC).
+
+## Turn events used for consent
+
+Verified in `processors/aggregators/llm_response_universal.py` (v1.15.0).
+
+- **`@user_aggregator.event_handler("on_user_turn_started")`** receives `(aggregator, strategy)`. The bot counts caller turns here.
+  - It uses turn *started* rather than `on_user_turn_stopped(aggregator, strategy, message)`: with speculative inference the LLM can run before the stop event.
+- **`@assistant_aggregator.event_handler("on_assistant_turn_stopped")`** receives `(aggregator, message)`. `message` is an `AssistantTurnStoppedMessage` with `.content` (the aggregated spoken text) and `.interrupted`.
+  - A read-back counts as heard only if the turn was not interrupted and its content contains "Is that correct?".
+- **Write rule:** a write needs the latest proposal's token, a heard read-back, and a caller turn started after it (`CallSession.consent_given`).
+
+## Turn detection
+
+- **Default stop strategy:** `TurnAnalyzerUserTurnStopStrategy(LocalSmartTurnAnalyzerV3())` (`turns/user_turn_strategies.py`).
+- **Silence limit:** when the analyzer says `INCOMPLETE`, the turn still ends after `SmartTurnParams.stop_secs` of silence (default 3.0). The log shows `End of Turn complete due to stop_secs`.
+- **The bot's setting:** `LocalSmartTurnAnalyzerV3(params=SmartTurnParams(stop_secs=2.0))`, passed as `UserTurnStrategies(stop=[...])`.
+  - Imports: `pipecat.audio.turn.smart_turn.base_smart_turn.SmartTurnParams`, `pipecat.audio.turn.smart_turn.local_smart_turn_v3.LocalSmartTurnAnalyzerV3`, `pipecat.turns.user_stop.TurnAnalyzerUserTurnStopStrategy`.
+
+## Prompt caching (OpenAI)
+
+- **Source:** OpenAI's prompt caching guide (developers.openai.com/api/docs/guides/prompt-caching), checked on 2026-11-19.
+- **Defaults:** caching is on by default for supported models.
+  - For GPT-5.6 and later the minimum cacheable prompt is 1,024 tokens.
+  - The guide doesn't name `gpt-6-luna`.
+  - It is written around the Responses API; Chat Completions isn't covered explicitly.
+- **What it caches:** the reusable prefix can include instructions, tool definitions and conversation history. The whole prefix must match.
+  - The guide's advice: put timestamps and other changing content at the end. That is why the prompt ends with TODAY and the calendar.
+  - Changing tool definitions or their order breaks the prefix.
+- **Lifetime:** at least 30 minutes for GPT-5.6 and later; for earlier models, about 5 to 10 minutes of inactivity, up to an hour.
+- **Cost:** cached reads cost 0.1 times the normal input rate (0.05 times for some GPT-6.x models). The guide promises lower latency but gives no numbers.
+- **Observed on this bot (Chat Completions, `gpt-6-luna`):** Pipecat logs `prompt tokens: 5346 ... cache read input tokens: 5286` with `LOG_LEVEL=DEBUG`, so caching applies here.

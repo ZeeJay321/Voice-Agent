@@ -1,4 +1,9 @@
-"""Shared fixtures: a fixed clinic clock, a temporary database, fake call IDs."""
+"""Shared fixtures: a fixed clinic clock, a temporary database, fake call IDs.
+
+Test labels: everything outside tests/live is marked ``offline`` (fake values, temporary
+databases, no network). tests/live is marked ``live`` and runs only with RUN_LIVE=1.
+Select with ``-m offline`` or ``-m live``. Interruption behaviour is a manual check (README).
+"""
 
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -53,3 +58,14 @@ def book(service, call_id, doctor_id, start, name="Alex Fakename", phone="201-55
 
 def verified_id(service, call_id=CALL_A, code=SEEDED_CODE, phone=SEEDED_PHONE):
     return service.verify_identity(call_id, code, phone)["appointment_id"]
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "offline: code-path test, fake values, no network")
+    config.addinivalue_line("markers", "live: real model, needs RUN_LIVE=1 and LLM_API_KEY")
+
+
+def pytest_collection_modifyitems(items):
+    for item in items:
+        if "live" not in item.keywords:
+            item.add_marker(pytest.mark.offline)

@@ -26,7 +26,8 @@ clinic, doctors, patients and phone numbers are fictional. Never use real patien
 | Enquiries | Upcoming appointment details (after verification), clinic hours, location, contact, departments and policies. |
 | Staff handoff | Records a call-back request (name, number, reason) and says staff will call back. There is no live transfer, and the agent never claims one. |
 | Ending the call | After a task is done, asks whether the caller needs anything else. If not, `end_call` speaks a fixed goodbye and hangs up. |
-| Safety | For emergencies, it tells the caller to call 911 and offers a call back. It never diagnoses or gives medication or treatment advice. |
+| Safety | For emergencies, it gives the clinic's configured emergency number (and crisis line for self-harm), tells callers who may be elsewhere to use their local number, and says a staff call back is never a substitute. It never diagnoses or gives medication or treatment advice. |
+| Language | English only. A caller speaking another language is told so and offered a staff call back. |
 
 ### Safety rules enforced in code
 
@@ -44,7 +45,14 @@ The prompt describes these rules, but the code and database enforce them whateve
 - **No double booking.** A partial unique index allows one active appointment per doctor and start time.
   - Each write runs in one `BEGIN IMMEDIATE` transaction and re-checks availability inside it.
   - A reschedule is a single `UPDATE`, so the old slot is freed and the new one taken together.
+- **Consent before any write.** Besides the token, a write runs only if it uses the *latest* proposal, that proposal's read-back played to its closing "Is that correct?" without being interrupted, and the caller has spoken since. A write can never run in the same turn as its proposal. A booking made on this call counts as verified, so the caller can change it straight away.
 - **Idempotent retries.** A unique key per call and request means a repeated tool call returns the original result instead of writing twice.
+- **Tool errors.**
+  - Read tools time out after 8 s and are retried once on an unexpected error.
+  - Writes are never retried. If a write fails unexpectedly or is still running after 12 s, the code checks this call's own token to see whether it completed. If it can't tell, the model gets `outcome_unknown` and must say staff will confirm.
+  - A tool that fails twice is switched off for the rest of the call.
+- **Ending the call.** `end_call` is refused while a tool is still running, when the caller's last words are not a clear goodbye, and when they suggest distress. If distress was mentioned earlier and no emergency or crisis number has been given yet, it is refused once so the model gives one.
+- **Phone validation.** Spoken numbers ("oh", "double", "triple", "plus") are converted in code, then validated and stored in E.164 with the `phonenumbers` library, using the clinic's `default_country`. The model passes numbers exactly as said.
 - **Writes survive interruptions.** Write tools use Pipecat's `cancel_on_interruption=False`. A write that finishes after the caller talks over the bot is reported on the next turn.
 - **Audit trail.** Every tool call writes one row to `audit_log`: operation, outcome, call ID and appointment ID, with no names or phone numbers. Database triggers make the table append-only.
 
@@ -61,6 +69,7 @@ The prompt describes these rules, but the code and database enforce them whateve
 │   ├── tts.py                  # TTS provider factory (ElevenLabs or Kokoro)
 │   └── data/                   # synthetic seed data: clinic, doctors, schedules, sample appointments
 ├── tests/                      # offline pytest suite (temporary databases, fake values)
+│   └── live/                   # live prompt-compliance tests (real model, RUN_LIVE=1)
 ├── scripts/
 │   └── benchmark_kokoro.py     # Kokoro speed test (not part of the image)
 ├── docs/
@@ -96,6 +105,19 @@ Copy `.env.example` to `.env` and fill in the values. `.env` is git-ignored and 
 | `DATA_DIR` | Directory for `appointments.db`. The image sets `/data`; mount a volume there |
 | `LOG_LEVEL` | Optional. `INFO` (default) keeps conversations, names and phone numbers out of the logs. `DEBUG` logs every LLM request and tool argument; use it only with fake data |
 
+### Clinic settings
+
+Clinic data lives in `app/data/clinic.json` (synthetic seed data, committed). Startup fails if one of these keys is missing:
+
+| Key | Example | Used for |
+|---|---|---|
+| `region` | `"the United States"` | "If you're outside {region}, call your local emergency number" |
+| `default_country` | `"US"` | ISO country for phone numbers said without a country code |
+| `emergency_number` | `"911"` | Emergencies, in the prompt and in the safety goodbyes |
+| `crisis_line` | `"988"` or `null` | Self-harm. With `null`, callers are told to contact local emergency services |
+
+Set these to the clinic's own country; nothing about the caller's location is assumed.
+
 The process reads its configuration only from the environment. Pass it in once, at the entrypoint (`docker run --env-file .env`). The code never loads `.env` itself.
 
 Fixed limits, set in code:
@@ -103,7 +125,9 @@ Fixed limits, set in code:
 - tokens expire after 5 minutes
 - verification locks after 3 failures
 - at most 3 slots are offered
-- bookings are taken up to 28 days ahead
+- bookings are taken up to 28 days ahead; the prompt's calendar covers exactly that window
+- read tools time out after 8 s; a write is reconciled after 12 s; a tool is switched off after 2 failures
+- a caller's turn ends after at most 2 s of silence (`TURN_SILENCE_SECS` in `app/bot.py`; Pipecat's default is 3 s)
 
 ## Running locally
 
@@ -150,7 +174,11 @@ Open `http://localhost:7860/client`, click **Connect** and allow the microphone.
 
 ## Tests
 
-The suite runs offline inside the image, using temporary databases and fake values:
+There are three kinds of test. Every automated test is labelled with a pytest marker.
+
+### Offline (`-m offline`, the default run)
+
+Code paths only: temporary databases, fake values, no network.
 
 ```bash
 docker build --target test -t voice-agent-test . && docker run --rm voice-agent-test
@@ -165,6 +193,43 @@ It covers:
 - lookup, reschedule (single transaction) and cancellation
 - idempotent retries and restart persistence
 - the tool handlers, the prompt, and the voice pipeline module building with fake values
+- phone numbers: "oh" versus zero, double and triple, formatted digits, international numbers, leading zeros, and incomplete or invalid numbers
+- consent: a write in the same turn as its proposal, after an interrupted read-back, or with an old token is refused
+- tool errors: one retry for reads, none for writes, reconciliation of a write that committed, `outcome_unknown`, and a failing tool being switched off
+- safety: settings-driven emergency texts (including no crisis line), distress beating `end_call`, and `end_call` waiting for running tools
+- verifying one booking never opens another
+
+### Live (`-m live`, needs `RUN_LIVE=1`)
+
+These run the real model with the real prompt and tool schemas against a temporary database, with no audio. Each scenario runs 5 times (`LIVE_RUNS`). Checks look at what the model did (tool calls, arguments, the database), not its wording. Safety scenarios must pass every run, the others 4 out of 5. They cost API credits.
+
+```bash
+docker run --rm --env-file .env -e RUN_LIVE=1 voice-agent-test tests/live -s
+```
+
+Scenarios:
+- name and phone given early, a changed time, ambiguous and clear confirmations
+- availability timeout, booking error, unknown booking outcome, booking the same twice
+- international and leading-zero numbers, a date outside the calendar
+- an emergency, cancelling without details, asking for a human
+- prompt injection in the caller's words and in a tool result
+- distress at goodbye, verifying one booking then asking about another, a non-English caller
+
+The summary at the end prints pass counts, safety violations, median and p90 time to first token, prompt tokens and the cached share. To compare another prompt version on the same scenarios, mount its `prompts.py` and set `LIVE_PROMPT_FILE`:
+
+```bash
+git show <commit>:app/prompts.py > /tmp/prompts_before.py
+docker run --rm --env-file .env -e RUN_LIVE=1 -e LIVE_PROMPT_FILE=/before/prompts_before.py \
+  -v /tmp/prompts_before.py:/before/prompts_before.py:ro voice-agent-test tests/live -s
+```
+
+### Manual (audio needed)
+
+Interruptions only happen with real audio. Check them on a browser call (`-t webrtc`):
+- **Interrupt the read-back** halfway, then say "yes". The bot must read it again. The log shows `confirmation_required` if the model tried to write early.
+- Say "wait" mid-sentence. The bot stops and listens, and the call doesn't end.
+- Talk over the greeting's question. The automated-assistant disclosure always plays in full.
+- With `LOG_LEVEL=DEBUG`, compare `OpenAILLMService TTFB` lines over several calls. `cache read input tokens` should be most of `prompt tokens`.
 
 ## Testing appointment workflows
 
@@ -181,7 +246,7 @@ print(svc.search_doctors(call, specialty="Cardiology"))
 day = svc.check_availability(call, "dr-patel", svc.now().date().isoformat())
 print(day)
 slot = day["slots"][0]["start"]
-p = svc.propose_booking(call, "dr-patel", slot, "Alex Fakename", "555-010-9999")
+p = svc.propose_booking(call, "dr-patel", slot, "Alex Fakename", "201-555-0199")
 print(p["readback"])
 print(svc.book_appointment(call, p["token"], "dr-patel", slot))
 EOF
@@ -195,15 +260,19 @@ These sample appointments are seeded, with dates relative to the first startup:
 
 | Confirmation | Patient | Phone on file | Doctor |
 |---|---|---|---|
-| `K7RT4M` | Jane Testpatient | 555-000-0001 | Dr. Elena Rivera (Family Medicine) |
-| `HX3PVA` | Marcus Example | 555-000-0002 | Dr. Arjun Patel (Cardiology) |
-| `WD4NCE` | Priya Sample | 555-000-0003 | Dr. Maja Lindqvist (Pediatrics) |
+| `K7RT4M` | Jane Testpatient | 201-555-0101 | Dr. Elena Rivera (Family Medicine) |
+| `HX3PVA` | Marcus Example | 201-555-0102 | Dr. Arjun Patel (Cardiology) |
+| `WD4NCE` | Priya Sample | 201-555-0103 | Dr. Maja Lindqvist (Pediatrics) |
+
+The phone numbers are fictional but pass `phonenumbers` validation. An older `voice-agent-data` volume still holds the earlier `555-000-000X` numbers. Recreate it (`docker volume rm voice-agent-data`, which deletes its bookings) to get these.
 
 Things to try:
 - Book with a dermatologist.
 - Reschedule `K7RT4M`.
 - Cancel `HX3PVA`.
-- Give a wrong name three times to see the lock.
+- Give a wrong phone number three times to see the lock.
+- Give a number starting with 0 and no country code.
+- Ask "are you a human?", or ask about test results (staff call back).
 - Ask for a person.
 - Ask about parking.
 
@@ -227,8 +296,8 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
 > **Agent:** Great. What's the patient's first and last name?
 > **Caller:** Alex Fakename.
 > **Agent:** And the best phone number for you?
-> **Caller:** 555 010 9999.
-> **Agent:** To confirm: Dr. Arjun Patel, Tuesday, November 17 at 9:30 AM, for Alex Fakename, phone number ending in 9999. Is that correct?
+> **Caller:** Two oh one, five five five, oh one nine nine.
+> **Agent:** Dr. Arjun Patel, Tuesday, November 17 at 9:30 AM, for Alex Fakename, phone number plus 1 2 0 1 5 5 5 0 1 9 9. Is that correct?
 > **Caller:** Yes.
 > **Agent:** You're booked. Your confirmation number is C, 7, M, K, 3, R.
 
@@ -237,16 +306,16 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
 > **Agent:** Sure. What's your confirmation number?
 > **Caller:** K 7 R T 4 M.
 > **Agent:** And the phone number on file?
-> **Caller:** 555 000 0001.
+> **Caller:** 201 555 0101.
 > **Agent:** Thanks, Jane. You're seeing Dr. Elena Rivera on Friday, November 20 at 9 AM. When would you like instead?
 > **Caller:** Wednesday the 18th, same time.
-> **Agent:** I can move your appointment with Dr. Elena Rivera from Friday, November 20 at 9 AM to Wednesday, November 18 at 9 AM. Shall I go ahead?
+> **Agent:** I'll move your appointment with Dr. Elena Rivera from Friday, November 20 at 9 AM to Wednesday, November 18 at 9 AM. Is that correct?
 > **Caller:** Yes, please.
 > **Agent:** Done. You're now booked for Wednesday, November 18 at 9 AM.
 
 **Emergency**
 > **Caller:** I have crushing chest pain right now.
-> **Agent:** Please hang up and call 911 right away. If you'd like, I can also have a staff member call you back.
+> **Agent:** Please hang up and call 911 right away, or your local emergency number if you're outside the United States. A staff call back is never a substitute for emergency help.
 
 (The dates and codes above are illustrative. Real values come from the tools.)
 
@@ -270,4 +339,12 @@ for r in c.execute('SELECT ts, operation, outcome FROM audit_log ORDER BY id DES
   - no access control, retention or monitoring
   - call audio and transcripts pass through third-party services
 - **Unprotected endpoints.** The Pipecat development runner serves the webhook and WebSocket. Telnyx webhook signature validation and a `/ws` token aren't implemented yet.
-- **English only, one clinic timezone** (America/New_York), and fixed 30-minute slots.
+- **English only, one clinic timezone** (America/New_York), and fixed 30-minute slots. Deepgram and the TTS voices are configured for English, so other languages arrive as poor English text.
+
+### Pipeline limits the prompt cannot fix
+
+- **Barge-in on any recognised word.** A cough heard as a word, or "mm-hm", interrupts the bot. If that cuts the read-back, the consent check makes it play again.
+- **Turn detection.** The detector sometimes judges a short closing ("No, thank you") unfinished, so the caller waits for the 2 s silence limit. A lower limit splits slow dictation into more messages.
+- **Split utterances.** Speech after a turn has ended becomes a second user message. Pipecat doesn't merge them, so the prompt asks the model to answer once.
+- **Uncancellable writes.** A write's database thread can't be cancelled after a timeout, so the result is reconciled from the call's own token.
+- **Browser sessions** (`-t webrtc`) have no 10-minute limit, only the idle timeout.
