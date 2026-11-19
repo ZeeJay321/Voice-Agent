@@ -37,7 +37,10 @@ from pipecat.services.deepgram.stt import DeepgramSTTService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.base_transport import BaseTransport, TransportParams
 from pipecat.transports.websocket.fastapi import FastAPIWebsocketParams
+from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
+from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.turns.user_start import MinWordsUserTurnStartStrategy
+from pipecat.turns.user_stop import TurnAnalyzerUserTurnStopStrategy
 from pipecat.turns.user_turn_strategies import UserTurnStrategies
 from pipecat.workers.runner import WorkerRunner
 
@@ -81,6 +84,10 @@ MAX_CALL_SECONDS = 600
 # less likely to count as the caller speaking and cut the bot off. Very quiet speakers may need
 # to speak up; barge-in takes ~0.1 s longer.
 VAD_PARAMS = VADParams(confidence=0.8, start_secs=0.3, min_volume=0.7)
+
+# Longest silence before a turn ends even if the turn detector thinks the caller is mid-sentence
+# (Pipecat's default is 3.0). Slow dictation may arrive as two messages; the prompt joins them.
+TURN_SILENCE_SECS = 2.0
 
 
 def telephony_params() -> FastAPIWebsocketParams:
@@ -215,7 +222,12 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
             # A turn (and so an interruption) starts only once a word is recognised, so
             # background noise picked up by the voice detector cannot cut the bot off.
             user_turn_strategies=UserTurnStrategies(
-                start=[MinWordsUserTurnStartStrategy(min_words=1)]
+                start=[MinWordsUserTurnStartStrategy(min_words=1)],
+                # Pipecat's default turn detector, with a shorter silence limit: when it judges a
+                # short closing like "No, thank you" incomplete, the caller waited the full 3 s.
+                stop=[TurnAnalyzerUserTurnStopStrategy(
+                    turn_analyzer=LocalSmartTurnAnalyzerV3(
+                        params=SmartTurnParams(stop_secs=TURN_SILENCE_SECS)))],
             ),
         ),
     )

@@ -265,6 +265,8 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
             session.in_flight -= 1
         if reply.get("ok"):
             session.pending_token = None
+            if "appointment_id" in reply:  # booked on this call: the caller may now change it
+                session.verified_appointment_id = reply.pop("appointment_id")
         await reply_with(params, reply)
 
     async def _write(name, operation, token, fn, args) -> dict:

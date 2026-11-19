@@ -525,3 +525,14 @@ def test_end_call_allowed_once_crisis_numbers_were_given(tools, service):
     ctx = _distress_then("Please call or text 988 or call 911 now.", "No. Bye bye.")
     queued, calls = _run_end_call(tools, ctx)
     assert calls[0] == {"ok": True} and queued[0].text == safe_goodbye(service.clinic)
+
+
+def test_booking_made_on_this_call_counts_as_verified(tools, session):
+    # offline: the caller can change a booking they just made without verifying again.
+    proposal = _propose(tools)
+    heard_then_answered(session)
+    booked = _book(tools, proposal)
+    assert booked["ok"] and "appointment_id" not in booked
+    assert isinstance(session.verified_appointment_id, int)
+    moved = call(tools, "propose_reschedule", new_start="2026-11-16T10:00")
+    assert moved["ok"] and "Is that correct?" in moved["readback"]

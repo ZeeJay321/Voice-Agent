@@ -721,8 +721,10 @@ class AppointmentService:
             except sqlite3.IntegrityError:
                 raise SlotUnavailable("Sorry, that time was just taken.",
                                       alternatives=self._alternatives(conn, doctor["id"], dt)) from None
+            # appointment_id is internal: the tool layer keeps it in the call's session (a
+            # booking made on this call counts as verified) and removes it from the reply.
             result = {"confirmation_code": code, "doctor": doctor["name"], "start": args["start"],
-                      "spoken": spoken_datetime(dt)}
+                      "spoken": spoken_datetime(dt), "appointment_id": cur.lastrowid}
             self._complete_token(conn, row["token"], result, cur.lastrowid)
             return dict(result), cur.lastrowid
 
