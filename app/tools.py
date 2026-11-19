@@ -496,10 +496,12 @@ def build_tools(service: AppointmentService, session: CallSession) -> list[Funct
         ),
         FunctionSchema(
             name="get_appointment",
-            description="Verify the caller and look up their appointment. Needs the confirmation "
+            description="Verify the caller and look up their appointment, using the confirmation "
                         "number and the phone number on file; the patient's name comes back in "
                         "the result. Required before sharing details, rescheduling or cancelling. "
-                        "Call only after the caller has given both; never call it with missing values.",
+                        "If the caller has not yet said both, do not call this: ask them for the "
+                        "missing one first. Not needed for an appointment booked or verified "
+                        "earlier in this call.",
             properties={
                 "confirmation_code": {"type": "string",
                                       "description": "Confirmation number exactly as the caller "

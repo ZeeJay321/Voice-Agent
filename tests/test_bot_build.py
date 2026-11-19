@@ -74,6 +74,12 @@ def test_filler_phrases(bot):
     assert bot.filler_for(["check_availability"]) == "Let me check that."
     assert bot.filler_for(["book_appointment"]) == "One moment while I take care of that."
     assert bot.filler_for(["end_call"]) is None
+    # A lookup without both details is rejected at once, so it gets no "let me check".
+    assert bot.is_empty_lookup("get_appointment", {"confirmation_code": "", "phone": ""})
+    assert bot.is_empty_lookup("get_appointment", {"confirmation_code": "K7RT4M"})
+    assert not bot.is_empty_lookup("get_appointment", {"confirmation_code": "K7RT4M",
+                                                       "phone": "two oh one"})
+    assert not bot.is_empty_lookup("search_doctors", {})
 
 
 def test_unknown_log_level_fails_at_startup(tmp_path, monkeypatch):

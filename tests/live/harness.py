@@ -150,7 +150,8 @@ async def _complete(client, messages, tools, run: Run) -> dict:
         details = getattr(usage, "prompt_tokens_details", None)
         cached = getattr(details, "cached_tokens", 0) or 0
         run.metrics.append(Metric(first or 0.0, usage.prompt_tokens, cached))
-    message = {"role": "assistant", "content": "".join(content) or None}
+    # A message with tool calls may have no text; one without must have a string, even empty.
+    message = {"role": "assistant", "content": "".join(content) or (None if calls else "")}
     if calls:
         message["tool_calls"] = [
             {"id": c["id"], "type": "function",

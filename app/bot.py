@@ -144,6 +144,14 @@ def filler_for(function_names: list[str]) -> str | None:
 
 
 
+def is_empty_lookup(name: str, arguments) -> bool:
+    """get_appointment called before the caller gave both details. The tool rejects it at once
+    and the model asks for what is missing, so no "let me check" should play for it."""
+    args = arguments or {}
+    return name == "get_appointment" and not all(
+        str(args.get(key) or "").strip() for key in ("confirmation_code", "phone"))
+
+
 _NUMBER_WORDS = re.compile(
     r"\b(zero|oh|one|two|three|four|five|six|seven|eight|nine|double|triple|plus)\b|\d")
 
@@ -208,7 +216,9 @@ async def run_bot(transport: BaseTransport, runner_args: RunnerArguments):
     @llm.event_handler("on_function_calls_started")
     async def on_function_calls_started(service, function_calls):
         nonlocal filler_played
-        filler = filler_for([f.function_name for f in function_calls])
+        names = [f.function_name for f in function_calls
+                 if not is_empty_lookup(f.function_name, f.arguments)]
+        filler = filler_for(names) if names else None
         if filler and not filler_played:
             filler_played = True
             await tts.queue_frame(TTSSpeakFrame(filler))
