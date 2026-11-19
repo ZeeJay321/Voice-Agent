@@ -85,6 +85,7 @@ def test_safety_rules_present():
         "Answer only what the caller asked",
         'say "Sure, go ahead" and listen',
         "the spelled letters win over how it sounded",
+        "write it as one word with exactly those letters",
         "check and offer them; do not ask which time",
         "do not ask whether to reschedule first",
         "go straight to propose_booking",
